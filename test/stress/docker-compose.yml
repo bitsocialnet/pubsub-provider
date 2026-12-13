@@ -36,7 +36,7 @@ services:
     image: node:24-bookworm-slim
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     working_dir: /app
-    command: ["node", "test/stress/loadgen.js"]
+    command: ["node", "--max-old-space-size=16384", "test/stress/loadgen.js"]
     volumes:
       - ../..:/app
     environment:

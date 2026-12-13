@@ -14,7 +14,7 @@
 const http = require('http')
 const fs = require('fs')
 const path = require('path')
-const {performance} = require('perf_hooks')
+const {performance, monitorEventLoopDelay} = require('perf_hooks')
 const {Pool} = require('undici')
 
 const numberEnv = (name, defaultValue) => {
@@ -50,6 +50,8 @@ const config = {
   // after the last publish, time left for the last messages to arrive
   drainMs: 15000,
   subscribeTimeoutMs: 30000,
+  // a load generator that stalls longer than this delays messages itself: the run says nothing about the provider
+  maxLoadgenStallMs: 1000,
   // the memory criterion needs a run long enough to tell growth from noise
   minMemoryRunMs: 10 * 60 * 1000,
   resultsDir: path.join(__dirname, 'results')
@@ -431,6 +433,11 @@ const evaluate = (startMetrics, endMetrics, runMs) => {
   return criteria
 }
 
+// how long the load generator's own event loop was blocked, so its stalls are not blamed on the provider
+const eventLoopDelay = monitorEventLoopDelay({resolution: 20})
+eventLoopDelay.enable()
+let loadgenMaxStallMs = 0
+
 const main = async () => {
   log(`run ${runId}, scenario ${config.scenario}, label ${config.label}`)
   await waitFor('community node', () => communityRpc('id'), 120000)
@@ -449,7 +456,10 @@ const main = async () => {
     try {
       const metrics = await readProviderMetrics()
       const active = topicSubscriptions.reduce((total, set) => total + set.size, 0)
-      stats.samples.push({t: Date.now() - startedAt, loadgenActive: active, ...metrics})
+      const loadgenStallMs = Math.round(eventLoopDelay.max / 1e6)
+      eventLoopDelay.reset()
+      loadgenMaxStallMs = Math.max(loadgenMaxStallMs, loadgenStallMs)
+      stats.samples.push({t: Date.now() - startedAt, loadgenActive: active, loadgenStallMs, loadgenHeapBytes: process.memoryUsage().heapUsed, ...metrics})
     } catch (e) {
       log('reading provider metrics failed:', e.message)
     }
@@ -544,12 +554,16 @@ const main = async () => {
   }
 
   const criteria = evaluate(startMetrics, endMetrics, runMs)
-  const pass = criteria.every(c => c.pass)
+  const valid = loadgenMaxStallMs <= config.maxLoadgenStallMs
+  const pass = valid && criteria.every(c => c.pass)
+  const verdict = !valid ? 'INVALID' : pass ? 'PASS' : 'FAIL'
   const report = {
     label: config.label,
     scenario: config.scenario,
     runId,
     pass,
+    verdict,
+    loadgenMaxStallMs,
     criteria,
     config: {...config, providerAuth: undefined},
     subscribe: {...stats.subscribe, latency: stats.subscribe.latency.summary()},
@@ -569,7 +583,8 @@ const main = async () => {
   const file = path.join(config.resultsDir, `${config.label}-${config.scenario}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
   fs.writeFileSync(file, JSON.stringify(report, null, 2))
 
-  console.log(`\n${config.scenario}: ${pass ? 'PASS' : 'FAIL'} (${config.label})`)
+  console.log(`\n${config.scenario}: ${verdict} (${config.label})`)
+  if (!valid) console.log(`  the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
   for (const c of criteria) console.log(`  ${c.pass ? 'ok  ' : 'FAIL'} ${c.name}: ${c.value} (needs ${c.threshold})${c.note ? `, ${c.note}` : ''}`)
   console.log(`  subscribe latency ms: ${JSON.stringify(report.subscribe.latency)}`)
   console.log(`  delivery latency ms: ${JSON.stringify(report.delivery.latency)}`)
@@ -582,7 +597,7 @@ const main = async () => {
   for (const subscription of subscriptions) subscription.close?.()
   await Promise.all(clients.map(client => client.close?.().catch(() => {})))
   await communityPool.close()
-  process.exit(pass ? 0 : 1)
+  process.exit(!valid ? 3 : pass ? 0 : 1)
 }
 
 main().catch((e) => {
