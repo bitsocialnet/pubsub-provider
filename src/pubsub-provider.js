@@ -100,8 +100,7 @@ const proxyPubsubProvider = (req, res) => {
     observed.onKuboResponse(proxyRes)
     proxyRes.on('error', (e) => {
       debug('proxy res error:', e.message)
-      res.writeHead(502)
-      res.end(`Bad Gateway: ${e.message}`)
+      respondWithError(502, `Bad Gateway: ${e.message}`)
     })
 
     // fix error 'has been blocked by CORS policy'
@@ -115,9 +114,27 @@ const proxyPubsubProvider = (req, res) => {
   observed.onKuboRequest(proxyReq)
   proxyReq.on('error', (e) => {
     debug('proxy req error:', e.message)
-    res.writeHead(500)
-    res.end(`Internal Server Error: ${e.message}`)
+    respondWithError(500, `Internal Server Error: ${e.message}`)
   })
+
+  // the client left before the response ended: end the request to Kubo too, which ends the subscription in Kubo.
+  // Otherwise it stays open, with its connection to Kubo, until Kubo restarts
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      proxyReq.destroy()
+    }
+  })
+
+  // once the headers are sent, an error can only cut the response short
+  function respondWithError(statusCode, message) {
+    if (res.destroyed) return
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    res.writeHead(statusCode)
+    res.end(message)
+  }
   req.pipe(proxyReq)
 }
 
