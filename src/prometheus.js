@@ -19,6 +19,51 @@ const httpRequestDurationSeconds = new promClient.Histogram({
   registers: [promClient.register]
 })
 
+// pubsub subscriptions proxied to Kubo
+const pubsubSubscriptionsActive = new promClient.Gauge({
+  name: `${prefix}pubsub_subscriptions_active`,
+  help: 'pubsub subscriptions whose client is connected and whose Kubo stream is open',
+  registers: [promClient.register]
+})
+const pubsubSubscribeDurationSeconds = new promClient.Histogram({
+  name: `${prefix}pubsub_subscribe_duration_seconds`,
+  help: 'time from a client pubsub/sub request to the answer of Kubo, labeled with outcome: ok, refused (Kubo answered with an error status), error (no answer from Kubo), client_gone (the client left first)',
+  labelNames: ['outcome'],
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+  registers: [promClient.register]
+})
+const pubsubSubscriptionsEndedTotal = new promClient.Counter({
+  name: `${prefix}pubsub_subscriptions_ended_total`,
+  help: 'established pubsub subscriptions that ended, labeled with reason: client_closed, kubo_ended, kubo_stream_error (X-Stream-Error trailer), kubo_connection_lost',
+  labelNames: ['reason'],
+  registers: [promClient.register]
+})
+const kuboRequestsOpen = new promClient.Gauge({
+  name: `${prefix}kubo_requests_open`,
+  help: 'pubsub requests from the proxy to Kubo whose connection is still open, labeled with route: sub, pub. More sub requests than active subscriptions means subscriptions are kept open in Kubo for clients that left',
+  labelNames: ['route'],
+  registers: [promClient.register]
+})
+
+// Kubo process
+const kuboHealthcheckFailuresTotal = new promClient.Counter({
+  name: `${prefix}kubo_healthcheck_failures_total`,
+  help: 'failed Kubo healthchecks, labeled with check: rpc, gateway',
+  labelNames: ['check'],
+  registers: [promClient.register]
+})
+const kuboHealthcheckKillsTotal = new promClient.Counter({
+  name: `${prefix}kubo_healthcheck_kills_total`,
+  help: 'times a failed healthcheck killed Kubo, labeled with check: rpc, gateway',
+  labelNames: ['check'],
+  registers: [promClient.register]
+})
+const kuboExitsTotal = new promClient.Counter({
+  name: `${prefix}kubo_exits_total`,
+  help: 'times the Kubo daemon process exited, for any reason. Every exit ends every pubsub subscription',
+  registers: [promClient.register]
+})
+
 const observeMetrics = (req, res) => {
   const labels = {}
   const timer = httpRequestDurationSeconds.startTimer(labels)
@@ -67,4 +112,14 @@ const sendMetrics = async (req, res) => {
   res.end()
 }
 
-module.exports = {serverMetrics, sendMetrics}
+module.exports = {
+  serverMetrics,
+  sendMetrics,
+  pubsubSubscriptionsActive,
+  pubsubSubscribeDurationSeconds,
+  pubsubSubscriptionsEndedTotal,
+  kuboRequestsOpen,
+  kuboHealthcheckFailuresTotal,
+  kuboHealthcheckKillsTotal,
+  kuboExitsTotal
+}

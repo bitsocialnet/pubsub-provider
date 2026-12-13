@@ -118,3 +118,6 @@ dist
 
 # TernJS port file
 .tern-port
+
+# stress test reports and logs
+test/stress/results

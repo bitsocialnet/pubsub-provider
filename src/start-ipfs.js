@@ -15,6 +15,9 @@ const decompress = require('@xhmikosr/decompress').default
 const ipfsGatewayUseSubdomains = process.env.IPFS_GATEWAY_USE_SUBDOMAINS === 'true' || process.argv.includes('--ipfs-gateway-use-subdomains')
 const tcpPortUsed = require('tcp-port-used')
 const ps = require('process')
+const metrics = require('./prometheus')
+// for tests only: no bootstrap peers and no routing, so the node talks only to peers it is told to connect to
+const isolatedNetwork = process.env.PUBSUB_PROVIDER_ISOLATED_NETWORK === 'true'
 
 const architecture = require('os').arch()
 let ipfsClientArchitecture
@@ -183,6 +186,14 @@ async function initIpfs() {
     execSync(`${ipfsBinaryPath} config  --json Routing.Routers '${JSON.stringify(httpRoutersConfig)}'`, {env, stdio: 'inherit'})
     execSync(`${ipfsBinaryPath} config  --json Routing.Methods '${JSON.stringify(httpRoutersMethodsConfig)}'`, {env, stdio: 'inherit'})
 
+    if (isolatedNetwork) {
+      console.log('PUBSUB_PROVIDER_ISOLATED_NETWORK=true: removing bootstrap peers, routing and the private address filters')
+      execSync(`${ipfsBinaryPath} bootstrap rm --all`, {env, stdio: 'inherit'})
+      execSync(`${ipfsBinaryPath} config Routing.Type none`, {env, stdio: 'inherit'})
+      // the server profile filters private addresses, which are the only ones on a test network
+      execSync(`${ipfsBinaryPath} config --json Swarm.AddrFilters null`, {env, stdio: 'inherit'})
+    }
+
     execSync(`${ipfsBinaryPath} config show`, {env, stdio: 'inherit'})
     execSync(`${ipfsBinaryPath} id`, {env, stdio: 'inherit'})
   }
@@ -209,6 +220,7 @@ const startIpfs = () => new Promise((resolve, reject) => {
   })
   ipfsProcess.on('error', console.error)
   ipfsProcess.on('exit', () => {
+    metrics.kuboExitsTotal.inc()
     console.error(`ipfs process with pid ${ipfsProcess.pid} exited`)
     reject(Error(lastError))
   })
@@ -238,6 +250,8 @@ const startIpfs = () => new Promise((resolve, reject) => {
     catch (e) {}
     if (!res?.match('invalid cid')) {
       console.log(`ipfs gateway healthcheck failed, response '${res}', killing ipfs...`)
+      metrics.kuboHealthcheckFailuresTotal.inc({check: 'gateway'})
+      metrics.kuboHealthcheckKillsTotal.inc({check: 'gateway'})
       tryKill()
     }
   }, 1000 * 60)
@@ -251,6 +265,8 @@ const startIpfs = () => new Promise((resolve, reject) => {
     catch (e) {}
     if (!res?.Identity) {
       console.log(`kubo rpc healthcheck failed, response '${JSON.stringify(res)}', killing ipfs...`)
+      metrics.kuboHealthcheckFailuresTotal.inc({check: 'rpc'})
+      metrics.kuboHealthcheckKillsTotal.inc({check: 'rpc'})
       tryKill()
     }
   }, 1000 * 60)

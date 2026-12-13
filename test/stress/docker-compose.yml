@@ -1,0 +1,60 @@
+# Stress test stack, started by test/stress/run.sh. Two Kubo nodes on a private network with no bootstrap peers and
+# no routing, so no test traffic reaches the public network:
+# - provider: this repo's image, capped like a production host
+# - community: a plain Kubo from the same image that publishes, so messages cross gossipsub as in production
+# - loadgen: the load generator (test/stress/loadgen.js), run on the same network to avoid Docker's port proxy
+services:
+  provider:
+    build:
+      context: ../..
+    image: pubsub-provider:stress
+    environment:
+      PUBSUB_PROVIDER_ISOLATED_NETWORK: "true"
+      BASIC_AUTH_USERNAME: stress
+      BASIC_AUTH_PASSWORD: stress
+    deploy:
+      resources:
+        limits:
+          cpus: "${STRESS_PROVIDER_CPUS:-4}"
+          memory: "${STRESS_PROVIDER_MEMORY:-8g}"
+    ulimits:
+      nofile: {soft: 1048576, hard: 1048576}
+    networks: [stress]
+
+  community:
+    image: pubsub-provider:stress
+    pull_policy: never
+    entrypoint: ["tini", "--", "sh", "/stress/community-node.sh"]
+    volumes:
+      - ./community-node.sh:/stress/community-node.sh:ro
+    ulimits:
+      nofile: {soft: 1048576, hard: 1048576}
+    networks: [stress]
+
+  loadgen:
+    profiles: [loadgen]
+    image: node:24-bookworm-slim
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /app
+    command: ["node", "test/stress/loadgen.js"]
+    volumes:
+      - ../..:/app
+    environment:
+      - STRESS_SCENARIO
+      - STRESS_LABEL
+      - STRESS_USERS
+      - STRESS_TOPICS
+      - STRESS_CLIENTS
+      - STRESS_SUBS_PER_CLIENT
+      - STRESS_DURATION
+      - STRESS_PUBLISH_INTERVAL
+      - STRESS_MESSAGE_BYTES
+      - STRESS_CHURN_PER_MINUTE
+      - STRESS_RAMP_PER_SECOND
+      - STRESS_MEMORY_WINDOW
+    ulimits:
+      nofile: {soft: 1048576, hard: 1048576}
+    networks: [stress]
+
+networks:
+  stress:
