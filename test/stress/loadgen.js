@@ -352,8 +352,8 @@ const publishOnce = async (topicIndex) => {
       method: 'POST',
       headers: {'content-type': `multipart/form-data; boundary=${boundary}`},
       body,
-      headersTimeout: config.publishTimeoutMs,
-      bodyTimeout: config.publishTimeoutMs
+      // the whole request, time queued in the pool included
+      signal: AbortSignal.timeout(config.publishTimeoutMs)
     })
     const text = await res.body.text()
     if (res.statusCode !== 200) throw Error(`status ${res.statusCode} ${text.slice(0, 200)}`)
