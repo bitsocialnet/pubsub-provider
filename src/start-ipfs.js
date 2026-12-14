@@ -221,6 +221,9 @@ const startIpfs = () => new Promise((resolve, reject) => {
   ipfsProcess.on('error', console.error)
   ipfsProcess.on('exit', () => {
     metrics.kuboExitsTotal.inc()
+    // the next start makes its own healthchecks: without this every restart added a pair, which also killed stale pids
+    clearInterval(gatewayHealthcheck)
+    clearInterval(rpcHealthcheck)
     console.error(`ipfs process with pid ${ipfsProcess.pid} exited`)
     reject(Error(lastError))
   })
@@ -242,7 +245,7 @@ const startIpfs = () => new Promise((resolve, reject) => {
   })
 
   // healthcheck on gateway, sometimes stops working and needs restart, dont know why
-  setInterval(async () => {
+  const gatewayHealthcheck = setInterval(async () => {
     let res
     try {
       res = await fetch(`${config.ipfsGatewayOrigin}/ipfs/abc`).then(res => res.text())
@@ -257,7 +260,7 @@ const startIpfs = () => new Promise((resolve, reject) => {
   }, 1000 * 60)
 
   // healthcheck on kubo rpc, sometimes stops working and needs restart, dont know why
-  setInterval(async () => {
+  const rpcHealthcheck = setInterval(async () => {
     let res
     try {
       res = await fetch(`${config.ipfsApiBaseUrl}/config/show`, {method: 'POST'}).then(res => res.json())

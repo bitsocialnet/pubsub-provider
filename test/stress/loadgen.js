@@ -96,7 +96,7 @@ class LatencyHistogram {
 }
 
 const stats = {
-  subscribe: {attempts: 0, ok: 0, failed: 0, failures: {}, latency: new LatencyHistogram()},
+  subscribe: {attempts: 0, pending: 0, ok: 0, failed: 0, failures: {}, latency: new LatencyHistogram()},
   // subscriptions that ended without the load generator ending them
   dropped: {count: 0, reasons: {}},
   delivery: {latency: new LatencyHistogram(), expected: 0, delivered: 0, unexpected: 0, lost: 0, undetermined: 0},
@@ -125,6 +125,7 @@ const newSubscription = (topicIndex, owner) => ({
 })
 
 const onSubscribeOk = (subscription, startedAt) => {
+  stats.subscribe.pending--
   stats.subscribe.ok++
   stats.subscribe.latency.record(performance.now() - startedAt)
   subscription.readyAt = Date.now()
@@ -132,6 +133,7 @@ const onSubscribeOk = (subscription, startedAt) => {
 }
 
 const onSubscribeFailed = (subscription, reason) => {
+  stats.subscribe.pending--
   stats.subscribe.failed++
   countReason(stats.subscribe.failures, reason)
   subscription.closing = true
@@ -168,6 +170,7 @@ const settleExpectations = (subscription, now, all) => {
   }
 }
 
+// left on purpose (churn): messages still on their way are neither delivered nor lost
 const leaveTopic = (subscription) => {
   topicSubscriptions[subscription.topicIndex].delete(subscription)
   settleExpectations(subscription, Date.now(), true)
@@ -179,7 +182,10 @@ const onDropped = (subscription, reason, resubscribe) => {
   subscription.closing = true
   stats.dropped.count++
   countReason(stats.dropped.reasons, reason)
-  leaveTopic(subscription)
+  // the stream is gone: every message it still expected is lost
+  topicSubscriptions[subscription.topicIndex].delete(subscription)
+  stats.delivery.lost += subscription.expected.size
+  subscription.expected.clear()
   if (!stopping) setTimeout(resubscribe, 1000)
 }
 
@@ -191,6 +197,7 @@ const encodeTopic = (topic) => 'u' + Buffer.from(topic).toString('base64url')
 const subscribeUser = (topicIndex) => {
   const subscription = newSubscription(topicIndex)
   stats.subscribe.attempts++
+  stats.subscribe.pending++
   const startedAt = performance.now()
   const url = `${config.providerUrl}/api/v0/pubsub/sub?arg=${encodeTopic(topicName(topicIndex))}`
   const req = http.request(url, {method: 'POST', agent: false})
@@ -255,6 +262,7 @@ const subscribeUser = (topicIndex) => {
 const subscribeWithClient = async (client, topicIndex) => {
   const subscription = newSubscription(topicIndex, client)
   stats.subscribe.attempts++
+  stats.subscribe.pending++
   const startedAt = performance.now()
   const topic = topicName(topicIndex)
   const handler = (message) => onMessage(subscription, message.data)
@@ -410,7 +418,7 @@ const evaluate = (startMetrics, endMetrics, runMs) => {
   const criteria = []
   const add = (name, threshold, value, pass, note) => criteria.push({name, threshold, value, pass, ...(note ? {note} : {})})
 
-  add('subscribes resolved', '100%', subscribe.attempts ? `${(subscribe.ok / subscribe.attempts * 100).toFixed(2)}% (${subscribe.failed} failed)` : 'none', subscribe.attempts > 0 && subscribe.failed === 0)
+  add('subscribes resolved', '100%', subscribe.attempts ? `${(subscribe.ok / subscribe.attempts * 100).toFixed(2)}% (${subscribe.failed} failed, ${subscribe.pending} pending)` : 'none', subscribe.attempts > 0 && subscribe.ok === subscribe.attempts)
   const subscribeP99 = subscribe.latency.percentile(0.99)
   add('subscribe p99', '< 5000 ms', subscribeP99, subscribeP99 !== null && subscribeP99 < 5000)
   add('lost messages', '0', stats.delivery.lost, stats.delivery.lost === 0 && stats.delivery.expected > 0)
@@ -541,6 +549,11 @@ const main = async () => {
   log(`publishing stopped, waiting ${config.drainMs / 1000}s for the last messages`)
   await sleep(config.drainMs)
   stopping = true
+  // subscribes still in flight (from churn or a resubscribe) succeed or time out before the run is judged
+  const pendingDeadline = Date.now() + config.subscribeTimeoutMs + 2000
+  while (stats.subscribe.pending > 0 && Date.now() < pendingDeadline) await sleep(200)
+  // a stall during the drain delays the last messages too
+  loadgenMaxStallMs = Math.max(loadgenMaxStallMs, Math.round(eventLoopDelay.max / 1e6))
   clearInterval(settleTimer)
   clearInterval(progressTimer)
   clearInterval(reconnectTimer)
@@ -554,7 +567,15 @@ const main = async () => {
   }
 
   const criteria = evaluate(startMetrics, endMetrics, runMs)
-  const valid = loadgenMaxStallMs <= config.maxLoadgenStallMs
+  // the workload itself must have run as configured, or the criteria say nothing about the provider
+  const invalidReasons = []
+  if (loadgenMaxStallMs > config.maxLoadgenStallMs) {
+    invalidReasons.push(`the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
+  }
+  if (stats.publish.failed > 0) {
+    invalidReasons.push(`${stats.publish.failed} publishes to the community node failed: the configured load was not sent`)
+  }
+  const valid = invalidReasons.length === 0
   const pass = valid && criteria.every(c => c.pass)
   const verdict = !valid ? 'INVALID' : pass ? 'PASS' : 'FAIL'
   const report = {
@@ -564,6 +585,7 @@ const main = async () => {
     pass,
     verdict,
     loadgenMaxStallMs,
+    invalidReasons,
     criteria,
     config: {...config, providerAuth: undefined},
     subscribe: {...stats.subscribe, latency: stats.subscribe.latency.summary()},
@@ -584,7 +606,7 @@ const main = async () => {
   fs.writeFileSync(file, JSON.stringify(report, null, 2))
 
   console.log(`\n${config.scenario}: ${verdict} (${config.label})`)
-  if (!valid) console.log(`  the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
+  for (const reason of invalidReasons) console.log(`  INVALID: ${reason}`)
   for (const c of criteria) console.log(`  ${c.pass ? 'ok  ' : 'FAIL'} ${c.name}: ${c.value} (needs ${c.threshold})${c.note ? `, ${c.note}` : ''}`)
   console.log(`  subscribe latency ms: ${JSON.stringify(report.subscribe.latency)}`)
   console.log(`  delivery latency ms: ${JSON.stringify(report.delivery.latency)}`)
