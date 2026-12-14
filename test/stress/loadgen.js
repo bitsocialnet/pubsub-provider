@@ -104,7 +104,8 @@ const stats = {
   delivery: {latency: new LatencyHistogram(), expected: 0, delivered: 0, unexpected: 0, lost: 0, undetermined: 0},
   publish: {ok: 0, failed: 0, failures: {}, latency: new LatencyHistogram()},
   churned: 0,
-  samples: []
+  samples: [],
+  sampleFailures: 0
 }
 const countReason = (record, reason) => {
   record[reason] = (record[reason] || 0) + 1
@@ -426,8 +427,10 @@ const median = (values) => {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
-// rampDoneMs: when every first subscription was open, in ms since the start
-const evaluate = (startMetrics, endMetrics, rampDoneMs) => {
+// rampDoneMs / runEndMs: when every first subscription was open, and when publishing stopped, in ms since the start.
+// Returns the criteria, and the reasons the run cannot be judged, if any
+const evaluate = (startMetrics, endMetrics, rampDoneMs, runEndMs) => {
+  const invalidReasons = []
   const subscribe = stats.subscribe
   const criteria = []
   const add = (name, threshold, value, pass, note) => criteria.push({name, threshold, value, pass, ...(note ? {note} : {})})
@@ -442,18 +445,25 @@ const evaluate = (startMetrics, endMetrics, rampDoneMs) => {
   add('Kubo restarts', '0', kuboExits, kuboExits === 0)
 
   // the window starts a minute after the ramp at the earliest, so it compares steady states and not the ramp
-  const end = stats.samples[stats.samples.length - 1]?.t ?? 0
+  // measured against the run's real length, not its last sample: missing samples must not shorten the window
+  const end = runEndMs
   const windowStart = Math.max(end - config.memoryWindowMs, rampDoneMs + 60000)
   if (end - windowStart < config.minMemoryWindowMs) {
     add('memory growth', '< 10%', 'skipped', true, `less than ${config.minMemoryWindowMs / 60000} minutes of run after the ramp`)
   } else {
     const memory = (sample) => sample.proxyRssBytes + sample.kuboRssBytes
-    const first = stats.samples.filter(s => s.t >= windowStart && s.t < windowStart + 60000).map(memory)
-    const last = stats.samples.filter(s => s.t > end - 60000).map(memory)
-    const growth = (median(last) - median(first)) / median(first) * 100
-    add('memory growth', '< 10%', `${growth.toFixed(1)}% over the last ${Math.round((end - windowStart) / 60000)} min`, growth < 10)
+    const measured = stats.samples.filter(s => Number.isFinite(memory(s)))
+    const first = measured.filter(s => s.t >= windowStart && s.t < windowStart + 60000).map(memory)
+    const last = measured.filter(s => s.t > end - 60000).map(memory)
+    if (first.length === 0 || last.length === 0) {
+      add('memory growth', '< 10%', 'not measured', false, `no memory sample in the first or last minute of the window (${stats.sampleFailures} metrics reads failed)`)
+      invalidReasons.push(`memory was not measured at the start or end of its window: ${stats.sampleFailures} reads of the provider metrics failed`)
+    } else {
+      const growth = (median(last) - median(first)) / median(first) * 100
+      add('memory growth', '< 10%', `${growth.toFixed(1)}% over the last ${Math.round((end - windowStart) / 60000)} min`, growth < 10)
+    }
   }
-  return criteria
+  return {criteria, invalidReasons}
 }
 
 // how long the load generator's own event loop was blocked, so its stalls are not blamed on the provider
@@ -484,6 +494,7 @@ const main = async () => {
       loadgenMaxStallMs = Math.max(loadgenMaxStallMs, loadgenStallMs)
       stats.samples.push({t: Date.now() - startedAt, loadgenActive: active, loadgenStallMs, loadgenHeapBytes: process.memoryUsage().heapUsed, ...metrics})
     } catch (e) {
+      stats.sampleFailures++
       log('reading provider metrics failed:', e.message)
     }
   }
@@ -559,6 +570,7 @@ const main = async () => {
     clearInterval(timer)
   }
   clearInterval(churnTimer)
+  const runEndMs = Date.now() - startedAt
   await sample()
   clearInterval(sampleTimer)
   log(`publishing stopped, waiting ${config.drainMs / 1000}s for the last messages`)
@@ -586,9 +598,8 @@ const main = async () => {
     }
   }
 
-  const criteria = evaluate(startMetrics, endMetrics, rampDoneMs)
+  const {criteria, invalidReasons} = evaluate(startMetrics, endMetrics, rampDoneMs, runEndMs)
   // the workload itself must have run as configured, or the criteria say nothing about the provider
-  const invalidReasons = []
   if (loadgenMaxStallMs > config.maxLoadgenStallMs) {
     invalidReasons.push(`the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
   }
