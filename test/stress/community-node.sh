@@ -17,4 +17,4 @@ fi
 "$ipfs" config --json Addresses.Swarm '["/ip4/0.0.0.0/tcp/4001"]'
 "$ipfs" config --json Pubsub.Enabled true
 
-exec "$ipfs" daemon --enable-pubsub-experiment
+exec "$ipfs" daemon
