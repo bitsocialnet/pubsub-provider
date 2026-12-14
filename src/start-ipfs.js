@@ -3,7 +3,7 @@ const config = require('./config')
 const envHttpRouterUrls = process.env.HTTP_ROUTER_URLS ? process.env.HTTP_ROUTER_URLS.split(',').map(url => url.trim()) : []
 const Debug = require('debug')
 const debugIpfs = require('debug')(`${config.debugNamespace}:ipfs`)
-const {execSync, exec} = require('child_process')
+const {execSync, spawn} = require('child_process')
 const path = require('path')
 const ipfsBinaryPath = path.join(__dirname, '..', 'bin', 'ipfs')
 const ipfsDataPath = config.ipfsDataPath
@@ -14,7 +14,9 @@ const ProgressBar = require('progress')
 const decompress = require('@xhmikosr/decompress').default
 const ipfsGatewayUseSubdomains = process.env.IPFS_GATEWAY_USE_SUBDOMAINS === 'true' || process.argv.includes('--ipfs-gateway-use-subdomains')
 const tcpPortUsed = require('tcp-port-used')
-const ps = require('process')
+const metrics = require('./prometheus')
+// for tests only: no bootstrap peers and no routing, so the node talks only to peers it is told to connect to
+const isolatedNetwork = process.env.PUBSUB_PROVIDER_ISOLATED_NETWORK === 'true'
 
 const architecture = require('os').arch()
 let ipfsClientArchitecture
@@ -183,6 +185,14 @@ async function initIpfs() {
     execSync(`${ipfsBinaryPath} config  --json Routing.Routers '${JSON.stringify(httpRoutersConfig)}'`, {env, stdio: 'inherit'})
     execSync(`${ipfsBinaryPath} config  --json Routing.Methods '${JSON.stringify(httpRoutersMethodsConfig)}'`, {env, stdio: 'inherit'})
 
+    if (isolatedNetwork) {
+      console.log('PUBSUB_PROVIDER_ISOLATED_NETWORK=true: removing bootstrap peers, routing and the private address filters')
+      execSync(`${ipfsBinaryPath} bootstrap rm --all`, {env, stdio: 'inherit'})
+      execSync(`${ipfsBinaryPath} config Routing.Type none`, {env, stdio: 'inherit'})
+      // the server profile filters private addresses, which are the only ones on a test network
+      execSync(`${ipfsBinaryPath} config --json Swarm.AddrFilters null`, {env, stdio: 'inherit'})
+    }
+
     execSync(`${ipfsBinaryPath} config show`, {env, stdio: 'inherit'})
     execSync(`${ipfsBinaryPath} id`, {env, stdio: 'inherit'})
   }
@@ -192,7 +202,10 @@ async function initIpfs() {
 }
 
 const startIpfs = () => new Promise((resolve, reject) => {
-  const ipfsProcess = exec(`IPFS_PATH="${ipfsDataPath}" ${ipfsBinaryPath} daemon --migrate --enable-pubsub-experiment --enable-namesys-pubsub`)
+  // started without a shell, so that ipfsProcess is Kubo itself: its pid is Kubo's and 'exit' means Kubo exited
+  const ipfsProcess = spawn(ipfsBinaryPath, ['daemon', '--migrate', '--enable-pubsub-experiment', '--enable-namesys-pubsub'], {
+    env: {...process.env, IPFS_PATH: ipfsDataPath}
+  })
   console.log(`ipfs daemon process started with pid ${ipfsProcess.pid}`)
   let lastError
   ipfsProcess.stderr.on('data', (data) => {
@@ -208,29 +221,36 @@ const startIpfs = () => new Promise((resolve, reject) => {
     }
   })
   ipfsProcess.on('error', console.error)
+  let exited = false
+  let forceKillTimer
   ipfsProcess.on('exit', () => {
+    exited = true
+    clearTimeout(forceKillTimer)
+    process.off('exit', tryKill)
+    metrics.kuboExitsTotal.inc()
+    // the next start makes its own healthchecks: without this every restart added a pair, which also killed stale pids
+    clearInterval(gatewayHealthcheck)
+    clearInterval(rpcHealthcheck)
     console.error(`ipfs process with pid ${ipfsProcess.pid} exited`)
     reject(Error(lastError))
   })
-  const tryKill = () => {
-    try {
-      ps.kill(ipfsProcess.pid)
-    } catch (e) {
-      console.log(e)
-    }
-    try {
-      // sometimes ipfs doesnt exit unless we kill pid +1
-      ps.kill(ipfsProcess.pid + 1)
-    } catch (e) {
-      console.log(e)
+  // SIGTERM lets Kubo shut down cleanly. A Kubo that hangs instead gets SIGKILL 30 s later: its healthchecks stop when
+  // it exits, so nothing else would kill it again, and the port it holds would keep a new one from starting
+  function tryKill() {
+    if (exited) return
+    ipfsProcess.kill('SIGTERM')
+    if (!forceKillTimer) {
+      forceKillTimer = setTimeout(() => {
+        if (exited) return
+        console.log(`ipfs process with pid ${ipfsProcess.pid} still running 30s after SIGTERM, sending SIGKILL`)
+        ipfsProcess.kill('SIGKILL')
+      }, 30 * 1000)
     }
   }
-  process.on('exit', () => {
-    tryKill()
-  })
+  process.on('exit', tryKill)
 
   // healthcheck on gateway, sometimes stops working and needs restart, dont know why
-  setInterval(async () => {
+  const gatewayHealthcheck = setInterval(async () => {
     let res
     try {
       res = await fetch(`${config.ipfsGatewayOrigin}/ipfs/abc`).then(res => res.text())
@@ -238,12 +258,14 @@ const startIpfs = () => new Promise((resolve, reject) => {
     catch (e) {}
     if (!res?.match('invalid cid')) {
       console.log(`ipfs gateway healthcheck failed, response '${res}', killing ipfs...`)
+      metrics.kuboHealthcheckFailuresTotal.inc({check: 'gateway'})
+      metrics.kuboHealthcheckKillsTotal.inc({check: 'gateway'})
       tryKill()
     }
   }, 1000 * 60)
 
   // healthcheck on kubo rpc, sometimes stops working and needs restart, dont know why
-  setInterval(async () => {
+  const rpcHealthcheck = setInterval(async () => {
     let res
     try {
       res = await fetch(`${config.ipfsApiBaseUrl}/config/show`, {method: 'POST'}).then(res => res.json())
@@ -251,6 +273,8 @@ const startIpfs = () => new Promise((resolve, reject) => {
     catch (e) {}
     if (!res?.Identity) {
       console.log(`kubo rpc healthcheck failed, response '${JSON.stringify(res)}', killing ipfs...`)
+      metrics.kuboHealthcheckFailuresTotal.inc({check: 'rpc'})
+      metrics.kuboHealthcheckKillsTotal.inc({check: 'rpc'})
       tryKill()
     }
   }, 1000 * 60)

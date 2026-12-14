@@ -120,6 +120,34 @@ Run tests:
 npm test
 ```
 
+## Stress Test
+
+`npm run stress` builds the image and load-tests it in Docker, isolated from the public network. It starts two Kubo nodes on a private Docker network with no bootstrap peers: the provider under test, capped at 4 CPUs and 8 GB like a production host, and a "community" Kubo that publishes. It runs two scenarios, each on a fresh stack:
+
+- `users`: 10,000 separate HTTP/1.1 connections, each subscribed to one of 500 topics. A few hot topics get hundreds of subscribers (Zipf distribution).
+- `clients`: 10 clients of `@pkcprotocol/kubo-rpc-client`, as pkc-js uses it, each subscribed to the same 1,000 topics.
+
+Each scenario runs for 30 minutes. Every topic gets a 1 KB message every 5 seconds, and 5% of the subscriptions leave and come back every minute. A scenario passes when:
+- every subscribe resolves, p99 under 5 s
+- no message is lost
+- delivery p99 is under 1 s
+- Kubo never restarts
+- provider memory (proxy + Kubo) grows less than 10% over the last 20 minutes
+
+Reports (JSON, with metrics sampled every 10 s) and provider logs go to `test/stress/results/`. Change the load with the `STRESS_*` variables in `test/stress/loadgen.js` and `test/stress/run.sh`, for example:
+
+```sh
+STRESS_SCENARIOS=users STRESS_USERS=20000 STRESS_PROVIDER_CPUS=2 npm run stress
+```
+
+`npm run stress:smoke` runs 1,000 subscriptions for 2 minutes per scenario. CI runs it on every pull request. The memory criterion is skipped when less than 10 minutes of the run come after the ramp.
+
+The provider's own pubsub and Kubo metrics are served at `/metrics`, under `bitsocial_pubsub_provider_`:
+- `pubsub_subscriptions_active` and `pubsub_subscribe_duration_seconds`
+- `pubsub_subscriptions_ended_total` by reason
+- `kubo_requests_open`: requests from the proxy to Kubo that are still open
+- `kubo_healthcheck_failures_total`, `kubo_healthcheck_kills_total` and `kubo_exits_total`
+
 ## Cloudflare Note
 
 Pubsub subscriptions use long-lived HTTP connections. Cloudflare can time out those keepalive connections unless response buffering/streaming behavior is configured appropriately. If pubsub fallback is the reason you run this provider, prefer direct DNS or infrastructure that supports long-lived streaming responses.
