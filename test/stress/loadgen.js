@@ -570,6 +570,8 @@ const main = async () => {
   // publishes still in flight settle (they time out after publishTimeoutMs) so a late failure counts
   const publishDeadline = Date.now() + config.publishTimeoutMs + 5000
   while (publishesInFlight > 0 && Date.now() < publishDeadline) await sleep(200)
+  // counted now: one that settles later (during the metrics read) was still not done by the deadline
+  const unsettledPublishes = publishesInFlight
   // a stall during the drain delays the last messages too
   loadgenMaxStallMs = Math.max(loadgenMaxStallMs, Math.round(eventLoopDelay.max / 1e6))
   clearInterval(settleTimer)
@@ -590,8 +592,8 @@ const main = async () => {
   if (loadgenMaxStallMs > config.maxLoadgenStallMs) {
     invalidReasons.push(`the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
   }
-  if (publishesInFlight > 0) {
-    invalidReasons.push(`${publishesInFlight} publishes to the community node never settled`)
+  if (unsettledPublishes > 0) {
+    invalidReasons.push(`${unsettledPublishes} publishes to the community node did not settle by the deadline`)
   }
   if (stats.publish.failed > 0) {
     invalidReasons.push(`${stats.publish.failed} publishes to the community node failed: the configured load was not sent`)
