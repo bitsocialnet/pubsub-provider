@@ -140,7 +140,7 @@ Reports (JSON, with metrics sampled every 10 s) and provider logs go to `test/st
 STRESS_SCENARIOS=users STRESS_USERS=20000 STRESS_PROVIDER_CPUS=2 npm run stress
 ```
 
-`npm run stress:smoke` runs 1,000 subscriptions for 2 minutes per scenario. CI runs it on every pull request. The memory criterion is skipped for runs shorter than 10 minutes.
+`npm run stress:smoke` runs 1,000 subscriptions for 2 minutes per scenario. CI runs it on every pull request. The memory criterion is skipped when less than 10 minutes of the run come after the ramp.
 
 The provider's own pubsub and Kubo metrics are served at `/metrics`, under `bitsocial_pubsub_provider_`:
 - `pubsub_subscriptions_active` and `pubsub_subscribe_duration_seconds`

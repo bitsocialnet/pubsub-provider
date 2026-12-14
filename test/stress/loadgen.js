@@ -52,8 +52,10 @@ const config = {
   subscribeTimeoutMs: 30000,
   // a load generator that stalls longer than this delays messages itself: the run says nothing about the provider
   maxLoadgenStallMs: 1000,
-  // the memory criterion needs a run long enough to tell growth from noise
-  minMemoryRunMs: 10 * 60 * 1000,
+  // the memory criterion needs a window, after the ramp, long enough to tell growth from noise
+  minMemoryWindowMs: 10 * 60 * 1000,
+  // a publish not answered by then is failed, so the run's verdict never waits on one for long
+  publishTimeoutMs: 20000,
   resultsDir: path.join(__dirname, 'results')
 }
 
@@ -316,7 +318,16 @@ const pickZipfTopic = () => {
 const communityPool = new Pool(new URL(config.communityApi).origin, {connections: 64})
 const boundary = '----stress-boundary'
 
+let publishesInFlight = 0
 const publish = async (topicIndex) => {
+  publishesInFlight++
+  try {
+    await publishOnce(topicIndex)
+  } finally {
+    publishesInFlight--
+  }
+}
+const publishOnce = async (topicIndex) => {
   const seq = ++topicSequence[topicIndex]
   const publishedAt = Date.now()
   const header = JSON.stringify({run: runId, topic: topicIndex, seq, publishedAt, pad: ''})
@@ -339,7 +350,9 @@ const publish = async (topicIndex) => {
       path: `/api/v0/pubsub/pub?arg=${encodeTopic(topicName(topicIndex))}`,
       method: 'POST',
       headers: {'content-type': `multipart/form-data; boundary=${boundary}`},
-      body
+      body,
+      headersTimeout: config.publishTimeoutMs,
+      bodyTimeout: config.publishTimeoutMs
     })
     const text = await res.body.text()
     if (res.statusCode !== 200) throw Error(`status ${res.statusCode} ${text.slice(0, 200)}`)
@@ -413,7 +426,8 @@ const median = (values) => {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
-const evaluate = (startMetrics, endMetrics, runMs) => {
+// rampDoneMs: when every first subscription was open, in ms since the start
+const evaluate = (startMetrics, endMetrics, rampDoneMs) => {
   const subscribe = stats.subscribe
   const criteria = []
   const add = (name, threshold, value, pass, note) => criteria.push({name, threshold, value, pass, ...(note ? {note} : {})})
@@ -427,11 +441,12 @@ const evaluate = (startMetrics, endMetrics, runMs) => {
   const kuboExits = endMetrics.kuboExits - startMetrics.kuboExits
   add('Kubo restarts', '0', kuboExits, kuboExits === 0)
 
-  if (runMs < config.minMemoryRunMs) {
-    add('memory growth', '< 10%', 'skipped', true, `run shorter than ${config.minMemoryRunMs / 60000} minutes`)
+  // the window starts a minute after the ramp at the earliest, so it compares steady states and not the ramp
+  const end = stats.samples[stats.samples.length - 1]?.t ?? 0
+  const windowStart = Math.max(end - config.memoryWindowMs, rampDoneMs + 60000)
+  if (end - windowStart < config.minMemoryWindowMs) {
+    add('memory growth', '< 10%', 'skipped', true, `less than ${config.minMemoryWindowMs / 60000} minutes of run after the ramp`)
   } else {
-    const end = stats.samples[stats.samples.length - 1].t
-    const windowStart = end - Math.min(config.memoryWindowMs, runMs)
     const memory = (sample) => sample.proxyRssBytes + sample.kuboRssBytes
     const first = stats.samples.filter(s => s.t >= windowStart && s.t < windowStart + 60000).map(memory)
     const last = stats.samples.filter(s => s.t > end - 60000).map(memory)
@@ -505,6 +520,7 @@ const main = async () => {
     }
     await Promise.all(pending)
   }
+  const rampDoneMs = Date.now() - startedAt
   log(`ramp done after ${((Date.now() - startedAt) / 1000).toFixed(0)}s: ${stats.subscribe.ok} subscribed, ${stats.subscribe.failed} failed`)
 
   // churn: every minute, a share of the subscriptions leave and come back
@@ -545,13 +561,15 @@ const main = async () => {
   clearInterval(churnTimer)
   await sample()
   clearInterval(sampleTimer)
-  const runMs = Date.now() - startedAt
   log(`publishing stopped, waiting ${config.drainMs / 1000}s for the last messages`)
   await sleep(config.drainMs)
   stopping = true
   // subscribes still in flight (from churn or a resubscribe) succeed or time out before the run is judged
   const pendingDeadline = Date.now() + config.subscribeTimeoutMs + 2000
   while (stats.subscribe.pending > 0 && Date.now() < pendingDeadline) await sleep(200)
+  // publishes still in flight settle (they time out after publishTimeoutMs) so a late failure counts
+  const publishDeadline = Date.now() + config.publishTimeoutMs + 5000
+  while (publishesInFlight > 0 && Date.now() < publishDeadline) await sleep(200)
   // a stall during the drain delays the last messages too
   loadgenMaxStallMs = Math.max(loadgenMaxStallMs, Math.round(eventLoopDelay.max / 1e6))
   clearInterval(settleTimer)
@@ -566,11 +584,14 @@ const main = async () => {
     }
   }
 
-  const criteria = evaluate(startMetrics, endMetrics, runMs)
+  const criteria = evaluate(startMetrics, endMetrics, rampDoneMs)
   // the workload itself must have run as configured, or the criteria say nothing about the provider
   const invalidReasons = []
   if (loadgenMaxStallMs > config.maxLoadgenStallMs) {
     invalidReasons.push(`the load generator stalled for ${loadgenMaxStallMs} ms (more than ${config.maxLoadgenStallMs} ms): rerun on a less loaded machine`)
+  }
+  if (publishesInFlight > 0) {
+    invalidReasons.push(`${publishesInFlight} publishes to the community node never settled`)
   }
   if (stats.publish.failed > 0) {
     invalidReasons.push(`${stats.publish.failed} publishes to the community node failed: the configured load was not sent`)
