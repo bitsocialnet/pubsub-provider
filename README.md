@@ -7,7 +7,7 @@ Modern Bitsocial apps such as 5chan use pure p2p in the browser by default. This
 ## What It Runs
 
 - a public HTTP proxy for pubsub, gateway, name-provider, and delegated routing routes
-- a bundled Kubo node with pubsub enabled
+- a bundled Kubo node with pubsub enabled: [pkcprotocol's build of Kubo](https://github.com/pkcprotocol/kubo), the same one pkc-js uses, which also serves its RPC API over HTTP/2 (h2c)
 - a delegated HTTP routing provider at `/routing/v1/providers`
 - optional ENS/SNS proxy helpers when chain RPC environment variables are configured
 
@@ -74,13 +74,9 @@ ETH_PROVIDER_URL_WS=
 SOL_PROVIDER_URL=
 ```
 
-Source/local runs download Kubo automatically when `bin/ipfs` is missing. If your host has unreliable DNS or blocks the default download domains, you can provide comma-separated full URLs or base URLs:
+Kubo comes from the npm package [`@pkcprotocol/kubo`](https://www.npmjs.com/package/@pkcprotocol/kubo), pinned in `package.json`. `npm install` downloads the binary for your platform from the [pkcprotocol/kubo releases](https://github.com/pkcprotocol/kubo/releases) and checks its sha512. If that didn't happen, it's downloaded on first start. Builds exist for linux amd64, arm64 and riscv64, macOS, FreeBSD, OpenBSD and Windows; there are none for 32-bit ARM or x86. To use a Kubo binary of your own, set `KUBO_BINARY=/path/to/ipfs`.
 
-```sh
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_URLS=https://dist.ipfs.tech/kubo,https://github.com/ipfs/kubo/releases/download
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_ATTEMPTS=5
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_TIMEOUT_MS=600000
-```
+An existing Kubo repo is kept when the Kubo version changes: Kubo runs with `--migrate`, which upgrades the repo in place.
 
 If you also run `bitsocial-seeder`, keep this provider on swarm port `4002` or another non-`4001` port.
 
@@ -100,10 +96,11 @@ Verify the fixed image is running:
 ```sh
 docker inspect pubsub-provider --format 'image={{.Image}} restarts={{.RestartCount}}'
 docker exec pubsub-provider /app/bin/ipfs version
+docker exec pubsub-provider node -p "require('@pkcprotocol/kubo/package.json').version"
 curl http://127.0.0.1/commit-hash
 ```
 
-The logs should not contain `downloading ipfs`. If they do, the container is still running an old local image or an old checkout.
+`ipfs version` prints the upstream Kubo version without the fork's suffix (`ipfs version 0.43.2`); the `node -p` line prints the `@pkcprotocol/kubo` release, which should match the one pinned in `package.json` (`0.43.2-pkc.N`). If either is older, the container is still running an old local image or an old checkout.
 
 ## Local Development
 

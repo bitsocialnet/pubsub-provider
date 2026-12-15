@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@multiformats/multiaddr": "13.0.3",
-    "@xhmikosr/decompress": "11.1.4",
+    "@pkcprotocol/kubo": "0.43.2-pkc.10",
     "check-disk-space": "3.4.0",
     "debug": "4.4.3",
     "dotenv": "17.4.2",
@@ -38,7 +38,6 @@
     "http-proxy": "1.18.1",
     "ipaddr.js": "2.4.0",
     "multiformats": "14.0.0",
-    "progress": "2.0.3",
     "prom-client": "15.1.3",
     "quick-lru": "6.1.1",
     "rate-limiter-flexible": "7.2.0",
@@ -47,7 +46,7 @@
     "ws": "8.21.0"
   },
   "devDependencies": {
-    "@pkcprotocol/kubo-rpc-client": "7.1.0-pkc.4",
+    "@pkcprotocol/kubo-rpc-client": "7.1.0-pkc.10",
     "buffer": "6.0.3",
     "chai": "4.3.6",
     "https-proxy-agent": "5.0.1",
