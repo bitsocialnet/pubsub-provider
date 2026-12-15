@@ -1,6 +1,6 @@
 {
   "name": "@bitsocial/pubsub-provider",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Run a Bitsocial pubsub fallback provider with a bundled Kubo node.",
   "main": "./src/start.js",
   "keywords": [

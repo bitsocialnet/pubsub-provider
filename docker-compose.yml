@@ -1,6 +1,6 @@
 services:
   pubsub-provider:
-    image: ${PUBSUB_PROVIDER_IMAGE:-ghcr.io/bitsocialnet/pubsub-provider:0.1.2}
+    image: ${PUBSUB_PROVIDER_IMAGE:-ghcr.io/bitsocialnet/pubsub-provider:0.2.0}
     container_name: pubsub-provider
     restart: unless-stopped
     environment:
