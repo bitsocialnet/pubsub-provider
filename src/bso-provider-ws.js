@@ -2,26 +2,26 @@ require('dotenv').config({quiet: true})
 const WebSocket = require('ws')
 const net = require('net')
 const Debug = require('debug')
-const debug = Debug('pubsub-provider:ens-provider-ws')
-const {allowedMethods, allowedAddresses, bitsocialErrorMessage} = require('./ens-provider')
+const debug = Debug('pubsub-provider:bso-provider-ws')
+const {isAllowedBsoRequest, forbiddenBsoResponse, encodeBsoRequest} = require('./bso-rpc')
 
 const cacheMaxAge = 1000 * 60 * 5
 const port = 29425
-
-const chainProviderUrl = process.env.ETH_PROVIDER_URL_WS
+const unavailable = {jsonrpc: '2.0', error: {code: -32000, message: 'Chain provider unavailable'}}
 
 let cache
 import('quick-lru').then(QuickLRU => {
   cache = new QuickLRU.default({maxSize: 10000, maxAge: cacheMaxAge})
 })
 
-const startWebSockerServer = () => {
+const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, listenPort = port) => {
   if (!chainProviderUrl) {
     return
   }
 
   const onChainProviderMessage = {}
-  let chainProviderSocket
+  let chainProviderSocket, reconnectTimer
+  let closed = false
   const createChainProviderSocket = () => {
     // start chain provider websocket connection
     chainProviderSocket = new WebSocket(chainProviderUrl)
@@ -29,10 +29,11 @@ const startWebSockerServer = () => {
       debug('connected to chain provider websocket')
     })
     chainProviderSocket.on('close', () => {
+      // A replacement socket cannot deliver replies for requests sent on this one.
+      for (const reply of Object.values(onChainProviderMessage)) reply(unavailable)
+      if (closed) return
       debug('disconnected from chain provider websocket, reconnecting in 5s...')
-      setTimeout(() => {
-        createChainProviderSocket()
-      }, 5000)
+      reconnectTimer = setTimeout(createChainProviderSocket, 5000)
     })
     chainProviderSocket.on('error', (error) => {
       console.error('chain provider websocket error:', error)
@@ -50,7 +51,7 @@ const startWebSockerServer = () => {
       debug('received from chain provider', jsonMessage)
 
       // proxy message from chain provider to the websocket client
-      if (jsonMessage.id && onChainProviderMessage[jsonMessage.id]) {
+      if (Number.isSafeInteger(jsonMessage?.id) && onChainProviderMessage[jsonMessage.id]) {
         onChainProviderMessage[jsonMessage.id](jsonMessage)
       }
     })
@@ -68,10 +69,19 @@ const startWebSockerServer = () => {
 
   // start websocket server
   const server = new WebSocket.Server({
-    port, 
-    maxPayload: 100000 // 100kb
+    port: listenPort,
+    host: '127.0.0.1',
+    // The resolver's 100 kB calldata limit can expand to 485 kB with ABI offsets and hex encoding.
+    maxPayload: 512 * 1024
   })
-  console.log(`ens websocket proxy server listening on port ${port}`)
+  server.on('listening', () => {
+    console.log(`.bso websocket proxy server listening on port ${server.address().port}`)
+  })
+  server.on('close', () => {
+    closed = true
+    clearTimeout(reconnectTimer)
+    chainProviderSocket.terminate()
+  })
 
   let nextJsonRpcId = 0
   server.on('connection', (clientSocket, req) => {
@@ -89,13 +99,13 @@ const startWebSockerServer = () => {
         return
       }
 
-      if (!allowedMethods.has(jsonMessage.method) || !allowedAddresses.has(jsonMessage.params[0]?.to?.toLowerCase?.())) {
+      if (!isAllowedBsoRequest(jsonMessage)) {
         debug('received from websocket client', jsonMessage, 'forbidden')
-        clientSocket.send(JSON.stringify({...bitsocialErrorMessage, id: jsonMessage.id}))
+        clientSocket.send(forbiddenBsoResponse(jsonMessage?.id))
         return
       }
 
-      const cacheKey = message.replace(/,"id":[^,]*/, '') // remove id field or caching wont work
+      const cacheKey = JSON.stringify([jsonMessage.method, jsonMessage.params])
       const cached = cache?.get(cacheKey)
       debug('received from websocket client', jsonMessage, {cached: !!cached, chainProviderSocketState: getChainProviderSocketState()}, ip)
       if (cached) {
@@ -103,24 +113,27 @@ const startWebSockerServer = () => {
         return
       }
 
+      if (chainProviderSocket.readyState !== WebSocket.OPEN) {
+        clientSocket.send(JSON.stringify({...unavailable, id: jsonMessage.id}))
+        return
+      }
+
       const id = nextJsonRpcId++
-      chainProviderSocket.send(JSON.stringify({...jsonMessage, id}))
+      const timeout = setTimeout(() => onChainProviderMessage[id](unavailable), 1000 * 60 * 10).unref()
       onChainProviderMessage[id] = (chainProviderMessageJson) => {
+        clearTimeout(timeout)
+        delete onChainProviderMessage[id]
         // cache successful response
         if (!chainProviderMessageJson.error) {
           cache?.set(cacheKey, chainProviderMessageJson)
         }
 
         // proxy message from chain provider to the websocket client
-        clientSocket.send(JSON.stringify({...chainProviderMessageJson, id: jsonMessage.id}))
-
-        // cleanup
-        delete onChainProviderMessage[id]
+        if (clientSocket.readyState === WebSocket.OPEN) {
+          clientSocket.send(JSON.stringify({...chainProviderMessageJson, id: jsonMessage.id}))
+        }
       }
-      // cleanup
-      setTimeout(() => {
-        delete onChainProviderMessage[id]
-      }, 1000 * 60 * 10)
+      chainProviderSocket.send(encodeBsoRequest({...jsonMessage, id}))
     })
     clientSocket.on('close', () => {
       debug('websocket client disconnected', ip)
@@ -129,15 +142,15 @@ const startWebSockerServer = () => {
       console.error('websocket client error:', error, ip)
     })
   })
+  return server
 }
-startWebSockerServer()
 
 // use this function in the proxy script
-const proxyEnsProviderWs = (req, socket, head) => {
+const proxyBsoProviderWs = (req, socket, head) => {
   const targetSocket = net.connect(port, '127.0.0.1', () => {
     // write head
     targetSocket.write(
-      `GET ${req.url} HTTP/1.1\r\n` + 
+      `GET ${req.url} HTTP/1.1\r\n` +
       Object.entries(req.headers).map(([key, value]) => `${key}: ${value}`).join('\r\n') + '\r\n\r\n'
     )
     // proxy
@@ -153,4 +166,4 @@ const proxyEnsProviderWs = (req, socket, head) => {
   })
 }
 
-module.exports = {proxyEnsProviderWs}
+module.exports = {proxyBsoProviderWs, startBsoProviderWs}

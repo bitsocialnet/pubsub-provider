@@ -9,7 +9,7 @@ Modern Bitsocial apps such as 5chan use pure p2p in the browser by default. This
 - a public HTTP proxy for pubsub, gateway, name-provider, and delegated routing routes
 - a bundled Kubo node with pubsub enabled: [pkcprotocol's build of Kubo](https://github.com/pkcprotocol/kubo), the same one pkc-js uses, which also serves its RPC API over HTTP/2 (h2c)
 - a delegated HTTP routing provider at `/routing/v1/providers`
-- optional ENS/SNS proxy helpers when chain RPC environment variables are configured
+- optional RPC proxies for the [BSIP-13 `.bso` registry](https://bsips.bitsocial.net/bsip-13) on Ethereum and for SNS on Solana
 
 It includes the delegated HTTP routing compatibility endpoint that old provider clients used for provider lookup/provide requests. You can still run a dedicated tracker separately if you want that role split out.
 
@@ -73,6 +73,8 @@ ETH_PROVIDER_URL=
 ETH_PROVIDER_URL_WS=
 SOL_PROVIDER_URL=
 ```
+
+Set `ETH_PROVIDER_URL` for HTTP or `ETH_PROVIDER_URL_WS` for WebSocket access to an Ethereum mainnet RPC. The proxy accepts direct `.bso` registry calls and Multicall3 `aggregate3` batches that target only that registry.
 
 Kubo comes from the npm package [`@pkcprotocol/kubo`](https://www.npmjs.com/package/@pkcprotocol/kubo), pinned in `package.json`. `npm install` downloads the binary for your platform from the [pkcprotocol/kubo releases](https://github.com/pkcprotocol/kubo/releases) and checks its sha512. If that didn't happen, it's downloaded on first start. Builds exist for linux amd64, arm64 and riscv64, macOS, FreeBSD, OpenBSD and Windows; there are none for 32-bit ARM or x86. To use a Kubo binary of your own, set `KUBO_BINARY=/path/to/ipfs`.
 

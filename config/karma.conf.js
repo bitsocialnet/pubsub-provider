@@ -66,7 +66,7 @@ module.exports = function (config) {
       // you must run `npm run tsc:watch` and `npm run webpack:watch` to use the karma tests
       'test/**/*.test.js',
     ],
-    exclude: [],
+    exclude: ['test/bso-provider.test.js'], // starts local Node HTTP and WebSocket servers
 
     preprocessors: {
       // bundle all require() found in tests

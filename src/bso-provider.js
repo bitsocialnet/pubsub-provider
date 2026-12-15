@@ -2,46 +2,13 @@ const http = require('http')
 const httpProxy = require('http-proxy')
 require('dotenv').config({quiet: true})
 const Debug = require('debug')
-const debug = Debug('pubsub-provider:ens-provider')
+const debug = Debug('pubsub-provider:bso-provider')
 const streamify = require('stream-array')
+const {isAllowedBsoRequest, forbiddenBsoResponse, encodeBsoRequest} = require('./bso-rpc')
 
 const cacheMaxAge = 1000 * 60 * 5
 
-const chainProviderUrl = process.env.ETH_PROVIDER_URL
-let chainProvider
-try {
-  chainProvider = new URL(chainProviderUrl)
-}
-catch (e) {}
-
-const allowedMethods = new Set([
-  // ethers.js sometimes calls this method
-  'eth_chainId', 
-  // needed to resolve domains
-  'eth_call',
-  // viem sometimes calls this method
-  'net_version'
-])
-const allowedAddresses = new Set([
-  // eth_chainId doesn't have a "to" field
-  undefined,
-  // ENS PublicResolver (used by ethers.js)
-  '0x4976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41',
-  // ENSRegistryWithFallback (used by ethers.js)
-  '0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e',
-  // UniversalResolver (used by viem)
-  '0xc0497e381f536be9ce14b0dd3817cbcae57d2f62',
-  '0xce01f8eee7e479c928f8919abd53e553a36cef67',
-])
-const bitsocialErrorMessage = {
-  jsonrpc: '2.0',
-  error: {
-    code: 429,
-    event: -33200,
-    message: 'Forbidden Bitsocial Content Only, Method Or Address Not Allowed',
-    details: 'This RPC serves Bitsocial content only. Contact RPC admin to have method or address whitelisted.'
-  }
-}
+const port = 29553
 const noChainProviderUrlErrorMessage = `env variable 'ETH_PROVIDER_URL' not defined`
 
 let cache
@@ -75,7 +42,7 @@ proxy.on('proxyReq', function(proxyReq, req, res, options) {
   proxyReq.removeHeader('Accept-Encoding')
 
   // fix bug where path name has extra / added after
-  proxyReq.path = chainProvider.pathname + chainProvider.search
+  proxyReq.path = options.target.path
 })
 proxy.on('error', (e, req, res) => {
   console.error(e)
@@ -89,11 +56,8 @@ proxy.on('proxyRes', async (proxyRes, req, res) => {
   if (proxyRes.statusCode === 200) {
     try {
       const chunks = await getBodyChunks(proxyRes)
-      const resBody = chunks.join('')
-      if (!resBody.includes('"error":')) { // shouldn't happen with res.statusCode === 200, but just in case
-        const reqBody = req.jsonBody.replace(/,"id":[^,]*/, '') // remove id field or caching wont work
-        cache?.set(reqBody, resBody)
-      }
+      const response = JSON.parse(Buffer.concat(chunks).toString())
+      if (!response.error) cache?.set(req.cacheKey, response)
     }
     catch (e) {}
   }
@@ -104,7 +68,7 @@ proxy.on('upgrade', (req, socket, head) => {
 })
 
 // start server
-const startServer = (port) => {
+const startBsoProvider = (chainProviderUrl = process.env.ETH_PROVIDER_URL, listenPort = port) => {
   const server = http.createServer()
 
   // never timeout the keep alive connection
@@ -132,17 +96,13 @@ const startServer = (port) => {
       debug(req.method, req.url, req.headers)
       res.setHeader('Access-Control-Allow-Methods', 'POST')
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
-      proxy.web(req, res, {target: chainProviderUrl, changeOrigin: true})
+      res.writeHead(204).end()
       return
     }
 
     let body
-    let bodyChunks = []
-    let jsonBody
     try {
-      bodyChunks = await getBodyChunks(req)
-      jsonBody = bodyChunks.join('')
-      body = JSON.parse(jsonBody)
+      body = JSON.parse(Buffer.concat(await getBodyChunks(req)).toString())
     }
     catch (e) {
       debug(req.method, req.url, req.headers, 'failed parsing body')
@@ -150,42 +110,43 @@ const startServer = (port) => {
       return
     }
 
-    if (!allowedMethods.has(body.method) || !allowedAddresses.has(body.params[0]?.to?.toLowerCase?.())) {
+    if (!isAllowedBsoRequest(body)) {
       debug(req.method, req.url, req.headers, body, 'forbidden')
       res.statusCode = 403
-      res.end(JSON.stringify({...bitsocialErrorMessage, id: body.id}))
+      res.end(forbiddenBsoResponse(body?.id))
       return
     }
 
     // handle cache
-    const cached = cache?.get(jsonBody.replace(/,"id":[^,]*/, '')) // remove id field or caching wont work)
+    req.cacheKey = JSON.stringify([body.method, body.params])
+    const cached = cache?.get(req.cacheKey)
     debug(req.method, req.url, req.headers, body, `cached: ${!!cached}`)
     if (cached) {
       res.setHeader('Content-Type', 'application/json')
       res.statusCode = 200
-      res.end(cached.replace(/,"id":[^,]*/, `,"id":${body.id}`)) // add back original id field
+      res.end(JSON.stringify({...cached, id: body.id}))
       return
     }
-    req.jsonBody = jsonBody
+    const payload = Buffer.from(encodeBsoRequest(body))
+    req.headers['content-length'] = String(payload.length)
+    delete req.headers['transfer-encoding']
 
-    // expires after 5 minutes (300 seconds), must revalidate if expired
-    // ENS must not be cached for too long otherwise user can't see his changes reflected
+    // Revalidate after five minutes so updates to name records become visible.
     res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate')
 
     proxy.web(req, res, {
       target: chainProviderUrl,
-      // must re-stream the post body when you read it with getBodyChunks(req)
-      buffer: streamify(bodyChunks),
+      buffer: streamify([payload]),
       // the proxy changes the host to localhost without changeOrigin
       changeOrigin: true,
     })
   })
   server.on('error', console.error)
-  server.listen(port)
-  console.log(`ens proxy server listening on port ${port}`)
+  server.listen(listenPort, '127.0.0.1', () => {
+    console.log(`.bso proxy server listening on port ${server.address().port}`)
+  })
+  return server
 }
-const port = 29553
-startServer(port)
 
 const getBodyChunks = (req) => new Promise((resolve, reject) => {
   let body = ''
@@ -203,12 +164,12 @@ const getBodyChunks = (req) => new Promise((resolve, reject) => {
   req.on('end', () => {
     resolve(chunks)
   })
-  setTimeout(resolve, 5000)
+  setTimeout(resolve, 5000).unref()
 })
 
 // use this function in the proxy script
-const proxyEnsProvider = (proxy, req, res) => {
+const proxyBsoProvider = (proxy, req, res) => {
   proxy.web(req, res, {target: `http://127.0.0.1:${port}`})
 }
 
-module.exports = {proxyEnsProvider, allowedMethods, allowedAddresses, bitsocialErrorMessage}
+module.exports = {proxyBsoProvider, startBsoProvider}
