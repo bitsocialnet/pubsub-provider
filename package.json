@@ -1,6 +1,6 @@
 {
   "name": "@bitsocial/pubsub-provider",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Run a Bitsocial pubsub fallback provider with a bundled Kubo node.",
   "main": "./src/start.js",
   "keywords": [
@@ -16,7 +16,9 @@
     "start": "node src/start",
     "docker:start": "docker compose up --build",
     "test": "mocha test/**/*.test.js",
-    "test:browser": "karma start config/karma.conf.js"
+    "test:browser": "karma start config/karma.conf.js",
+    "stress": "test/stress/run.sh",
+    "stress:smoke": "STRESS_USERS=1000 STRESS_CLIENTS=2 STRESS_SUBS_PER_CLIENT=500 STRESS_DURATION=120 test/stress/run.sh"
   },
   "engines": {
     "node": ">=24"
@@ -28,7 +30,7 @@
   },
   "dependencies": {
     "@multiformats/multiaddr": "13.0.3",
-    "@xhmikosr/decompress": "11.1.4",
+    "@pkcprotocol/kubo": "0.43.2-pkc.10",
     "check-disk-space": "3.4.0",
     "debug": "4.4.3",
     "dotenv": "17.4.2",
@@ -36,7 +38,6 @@
     "http-proxy": "1.18.1",
     "ipaddr.js": "2.4.0",
     "multiformats": "14.0.0",
-    "progress": "2.0.3",
     "prom-client": "15.1.3",
     "quick-lru": "6.1.1",
     "rate-limiter-flexible": "7.2.0",
@@ -45,6 +46,7 @@
     "ws": "8.23.2"
   },
   "devDependencies": {
+    "@pkcprotocol/kubo-rpc-client": "7.1.0-pkc.10",
     "buffer": "6.0.3",
     "chai": "4.3.6",
     "https-proxy-agent": "5.0.1",
@@ -55,9 +57,9 @@
     "karma-mocha": "2.0.1",
     "karma-spec-reporter": "0.0.36",
     "karma-webpack": "5.0.1",
-    "kubo-rpc-client": "5.4.1",
     "mocha": "11.7.6",
-    "uint8arrays": "3.0.0"
+    "uint8arrays": "3.0.0",
+    "undici": "8.14.1"
   },
   "overrides": {
     "mocha": {

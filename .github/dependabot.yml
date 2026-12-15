@@ -1,0 +1,14 @@
+# Keeps the provider on the same pkcprotocol builds of Kubo and kubo-rpc-client as pkc-js clients. Only these two:
+# other dependencies are updated by hand.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "@pkcprotocol/kubo"
+      - dependency-name: "@pkcprotocol/kubo-rpc-client"
+    versioning-strategy: increase
+    commit-message:
+      prefix: "chore(deps)"

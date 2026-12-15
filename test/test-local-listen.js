@@ -1,4 +1,4 @@
-const IpfsHttpClient = require('kubo-rpc-client')
+const IpfsHttpClient = require('@pkcprotocol/kubo-rpc-client')
 const http = require('http')
 const {toString} = require('uint8arrays/to-string')
 
