@@ -3,12 +3,14 @@ const config = require('./config')
 const envHttpRouterUrls = process.env.HTTP_ROUTER_URLS ? process.env.HTTP_ROUTER_URLS.split(',').map(url => url.trim()) : []
 const Debug = require('debug')
 const debugIpfs = require('debug')(`${config.debugNamespace}:ipfs`)
-const {execSync, spawn} = require('child_process')
+const {execFileSync, spawn} = require('child_process')
 const path = require('path')
 // pkcprotocol's build of Kubo, installed with npm (KUBO_BINARY overrides it); downloaded on first use if npm did not
 const ipfsBinaryPath = require('@pkcprotocol/kubo').path()
 const ipfsDataPath = config.ipfsDataPath
 const env = {IPFS_PATH: ipfsDataPath}
+// runs a Kubo command; the binary path and the arguments are passed as they are, without a shell
+const ipfs = (args, options) => execFileSync(ipfsBinaryPath, args, {env, stdio: 'inherit', ...options})
 const ipfsGatewayUseSubdomains = process.env.IPFS_GATEWAY_USE_SUBDOMAINS === 'true' || process.argv.includes('--ipfs-gateway-use-subdomains')
 const tcpPortUsed = require('tcp-port-used')
 const metrics = require('./prometheus')
@@ -38,7 +40,7 @@ const httpRouterUrls = [
 ]
 
 ;(async () => {
-  const versionMessage = execSync(`${ipfsBinaryPath} version`, {env, encoding: 'utf-8'}).trim()
+  const versionMessage = ipfs(['version'], {stdio: 'pipe', encoding: 'utf-8'}).trim()
   console.log(`using ${versionMessage} at ${ipfsBinaryPath}`)
 
   await initIpfs()
@@ -77,76 +79,75 @@ const httpRouterUrls = [
 async function initIpfs() {
   // init ipfs binary
   try {
-    execSync(`${ipfsBinaryPath} init`, {env, stdio: 'inherit'})
+    ipfs(['init'])
   }
   catch (e) {}
 
-  // custom ipfs settings
-  try {
-    // turn off local discovery because sometimes causes hosting provider to terminate service
-    execSync(`${ipfsBinaryPath} config profile apply server`, {env, stdio: 'inherit'})
+  // a repo left by an older Kubo must be migrated before any config command can open it; does nothing on a current repo
+  ipfs(['repo', 'migrate'])
 
-    // config gateway
-    let PublicGateways = {
-      localhost: {Paths: ['/ipfs', '/ipns'], UseSubdomains: ipfsGatewayUseSubdomains}
-    }
-    execSync(`${ipfsBinaryPath} config Addresses.API /ip4/${config.ipfsApiMultiaddrHost}/tcp/${ipfsApiPort}`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config Addresses.Gateway /ip4/${config.ipfsGatewayMultiaddrHost}/tcp/${ipfsGatewayPort}`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config --json Addresses.Swarm '${JSON.stringify(swarmAddresses)}'`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config  --json Gateway.PublicGateways '${JSON.stringify(PublicGateways)}'`, {env, stdio: 'inherit'})
+  // custom ipfs settings. A failing command stops startup: the daemon must not start with pubsub or routing unset
 
-    // pubsub, and IPNS over pubsub (the daemon flags for these are deprecated since Kubo 0.40)
-    execSync(`${ipfsBinaryPath} config --json Pubsub.Enabled true`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config --json Ipns.UsePubsub true`, {env, stdio: 'inherit'})
+  // turn off local discovery because sometimes causes hosting provider to terminate service
+  ipfs(['config', 'profile', 'apply', 'server'])
 
-    // needed for ipns if-none-match
-    execSync(`${ipfsBinaryPath} config  --json Gateway.HTTPHeaders.Access-Control-Allow-Headers '["If-None-Match"]'`, {env, stdio: 'inherit'})
-
-    // create http routers config
-    const httpRoutersConfig = {
-      HttpRoutersParallel: {Type: 'parallel', Parameters: {Routers: []}},
-      HttpRouterNotSupported: {Type: 'http', Parameters: {Endpoint: 'http://kubonotsupported'}}
-    }
-    for (const [i, httpRouterUrl] of httpRouterUrls.entries()) {
-      const RouterName = `HttpRouter${i+1}`
-      httpRoutersConfig[RouterName] = {Type: 'http', Parameters: {
-        Endpoint: httpRouterUrl,
-        // MaxProvideBatchSize: 1000, // default 100
-        // MaxProvideConcurrency: 1 // default GOMAXPROCS
-      }}
-      httpRoutersConfig.HttpRoutersParallel.Parameters.Routers[i] = {
-        RouterName: RouterName,
-        IgnoreErrors : true, // If any of the routers fails, the output will be an error by default. To avoid any error at the output, you must ignore all router errors.
-        Timeout: '10s'
-      }
-    }
-
-    const httpRoutersMethodsConfig = {
-      'find-providers': {RouterName: 'HttpRoutersParallel'},
-      provide: {RouterName: 'HttpRoutersParallel'},
-      // not supported by the configured HTTP routers
-      'find-peers': {RouterName: 'HttpRouterNotSupported'},
-      'get-ipns': {RouterName: 'HttpRouterNotSupported'},
-      'put-ipns': {RouterName: 'HttpRouterNotSupported'}
-    }
-    execSync(`${ipfsBinaryPath} config Routing.Type custom`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config  --json Routing.Routers '${JSON.stringify(httpRoutersConfig)}'`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} config  --json Routing.Methods '${JSON.stringify(httpRoutersMethodsConfig)}'`, {env, stdio: 'inherit'})
-
-    if (isolatedNetwork) {
-      console.log('PUBSUB_PROVIDER_ISOLATED_NETWORK=true: removing bootstrap peers, routing and the private address filters')
-      execSync(`${ipfsBinaryPath} bootstrap rm --all`, {env, stdio: 'inherit'})
-      execSync(`${ipfsBinaryPath} config Routing.Type none`, {env, stdio: 'inherit'})
-      // the server profile filters private addresses, which are the only ones on a test network
-      execSync(`${ipfsBinaryPath} config --json Swarm.AddrFilters null`, {env, stdio: 'inherit'})
-    }
-
-    execSync(`${ipfsBinaryPath} config show`, {env, stdio: 'inherit'})
-    execSync(`${ipfsBinaryPath} id`, {env, stdio: 'inherit'})
+  // config gateway
+  let PublicGateways = {
+    localhost: {Paths: ['/ipfs', '/ipns'], UseSubdomains: ipfsGatewayUseSubdomains}
   }
-  catch (e) {
-    console.log(e)
+  ipfs(['config', 'Addresses.API', `/ip4/${config.ipfsApiMultiaddrHost}/tcp/${ipfsApiPort}`])
+  ipfs(['config', 'Addresses.Gateway', `/ip4/${config.ipfsGatewayMultiaddrHost}/tcp/${ipfsGatewayPort}`])
+  ipfs(['config', '--json', 'Addresses.Swarm', JSON.stringify(swarmAddresses)])
+  ipfs(['config', '--json', 'Gateway.PublicGateways', JSON.stringify(PublicGateways)])
+
+  // pubsub, and IPNS over pubsub (the daemon flags for these are deprecated since Kubo 0.40)
+  ipfs(['config', '--json', 'Pubsub.Enabled', 'true'])
+  ipfs(['config', '--json', 'Ipns.UsePubsub', 'true'])
+
+  // needed for ipns if-none-match
+  ipfs(['config', '--json', 'Gateway.HTTPHeaders.Access-Control-Allow-Headers', '["If-None-Match"]'])
+
+  // create http routers config
+  const httpRoutersConfig = {
+    HttpRoutersParallel: {Type: 'parallel', Parameters: {Routers: []}},
+    HttpRouterNotSupported: {Type: 'http', Parameters: {Endpoint: 'http://kubonotsupported'}}
   }
+  for (const [i, httpRouterUrl] of httpRouterUrls.entries()) {
+    const RouterName = `HttpRouter${i+1}`
+    httpRoutersConfig[RouterName] = {Type: 'http', Parameters: {
+      Endpoint: httpRouterUrl,
+      // MaxProvideBatchSize: 1000, // default 100
+      // MaxProvideConcurrency: 1 // default GOMAXPROCS
+    }}
+    httpRoutersConfig.HttpRoutersParallel.Parameters.Routers[i] = {
+      RouterName: RouterName,
+      IgnoreErrors : true, // If any of the routers fails, the output will be an error by default. To avoid any error at the output, you must ignore all router errors.
+      Timeout: '10s'
+    }
+  }
+
+  const httpRoutersMethodsConfig = {
+    'find-providers': {RouterName: 'HttpRoutersParallel'},
+    provide: {RouterName: 'HttpRoutersParallel'},
+    // not supported by the configured HTTP routers
+    'find-peers': {RouterName: 'HttpRouterNotSupported'},
+    'get-ipns': {RouterName: 'HttpRouterNotSupported'},
+    'put-ipns': {RouterName: 'HttpRouterNotSupported'}
+  }
+  ipfs(['config', 'Routing.Type', 'custom'])
+  ipfs(['config', '--json', 'Routing.Routers', JSON.stringify(httpRoutersConfig)])
+  ipfs(['config', '--json', 'Routing.Methods', JSON.stringify(httpRoutersMethodsConfig)])
+
+  if (isolatedNetwork) {
+    console.log('PUBSUB_PROVIDER_ISOLATED_NETWORK=true: removing bootstrap peers, routing and the private address filters')
+    ipfs(['bootstrap', 'rm', '--all'])
+    ipfs(['config', 'Routing.Type', 'none'])
+    // the server profile filters private addresses, which are the only ones on a test network
+    ipfs(['config', '--json', 'Swarm.AddrFilters', 'null'])
+  }
+
+  ipfs(['config', 'show'])
+  ipfs(['id'])
 }
 
 const startIpfs = () => new Promise((resolve, reject) => {
@@ -238,7 +239,7 @@ const ipfsGarbageCollect = async () => {
     const percentFree = (free / size) * 100
     if (percentFree < thresholdPercent) {
       console.log('ipfs start garbage collect', {free, size, percentFree})
-      execSync(`${ipfsBinaryPath} repo gc`, {env, stdio: 'inherit'})
+      ipfs(['repo', 'gc'])
       console.log('ipfs finished garbage collect')
     }
   } catch (e) {

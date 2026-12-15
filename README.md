@@ -96,10 +96,11 @@ Verify the fixed image is running:
 ```sh
 docker inspect pubsub-provider --format 'image={{.Image}} restarts={{.RestartCount}}'
 docker exec pubsub-provider /app/bin/ipfs version
+docker exec pubsub-provider node -p "require('@pkcprotocol/kubo/package.json').version"
 curl http://127.0.0.1/commit-hash
 ```
 
-`ipfs version` should print the version pinned in `package.json` (`0.43.2-pkc.N`). If it prints an older Kubo, the container is still running an old local image or an old checkout.
+`ipfs version` prints the upstream Kubo version without the fork's suffix (`ipfs version 0.43.2`); the `node -p` line prints the `@pkcprotocol/kubo` release, which should match the one pinned in `package.json` (`0.43.2-pkc.N`). If either is older, the container is still running an old local image or an old checkout.
 
 ## Local Development
 

@@ -40,7 +40,7 @@ Keep the swarm port different from any local `bitsocial-seeder` daemon, which no
 
 ## Startup Download Issues
 
-If you see `downloading ipfs...`, `getaddrinfo EAI_AGAIN dist.ipfs.io`, or `ipfs version` prints a Kubo older than 0.43.2-pkc, the container is almost certainly still running an old local image or an old checkout. Force a recreate from the pinned published image:
+If you see `downloading ipfs...`, `getaddrinfo EAI_AGAIN dist.ipfs.io`, or `ipfs version` prints a Kubo older than 0.43.2 (it prints `ipfs version 0.43.2` without the `-pkc.N` suffix; the `@pkcprotocol/kubo` package version below shows the fork release), the container is almost certainly still running an old local image or an old checkout. Force a recreate from the pinned published image:
 
 ```sh
 git pull
@@ -54,6 +54,7 @@ Check what is actually running:
 ```sh
 docker inspect pubsub-provider --format 'image={{.Image}} restarts={{.RestartCount}}'
 docker exec pubsub-provider /app/bin/ipfs version
+docker exec pubsub-provider node -p "require('@pkcprotocol/kubo/package.json').version"
 curl http://127.0.0.1/commit-hash
 ```
 
