@@ -7,6 +7,7 @@ const {isAllowedBsoRequest, forbiddenBsoResponse, encodeBsoRequest} = require('.
 
 const cacheMaxAge = 1000 * 60 * 5
 const port = 29425
+const unavailable = {jsonrpc: '2.0', error: {code: -32000, message: 'Chain provider unavailable'}}
 
 let cache
 import('quick-lru').then(QuickLRU => {
@@ -28,6 +29,8 @@ const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, 
       debug('connected to chain provider websocket')
     })
     chainProviderSocket.on('close', () => {
+      // A replacement socket cannot deliver replies for requests sent on this one.
+      for (const reply of Object.values(onChainProviderMessage)) reply(unavailable)
       if (closed) return
       debug('disconnected from chain provider websocket, reconnecting in 5s...')
       reconnectTimer = setTimeout(createChainProviderSocket, 5000)
@@ -111,28 +114,26 @@ const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, 
       }
 
       if (chainProviderSocket.readyState !== WebSocket.OPEN) {
-        clientSocket.send(JSON.stringify({jsonrpc: '2.0', id: jsonMessage.id, error: {code: -32000, message: 'Chain provider unavailable'}}))
+        clientSocket.send(JSON.stringify({...unavailable, id: jsonMessage.id}))
         return
       }
 
       const id = nextJsonRpcId++
-      chainProviderSocket.send(encodeBsoRequest({...jsonMessage, id}))
+      const timeout = setTimeout(() => onChainProviderMessage[id](unavailable), 1000 * 60 * 10).unref()
       onChainProviderMessage[id] = (chainProviderMessageJson) => {
+        clearTimeout(timeout)
+        delete onChainProviderMessage[id]
         // cache successful response
         if (!chainProviderMessageJson.error) {
           cache?.set(cacheKey, chainProviderMessageJson)
         }
 
         // proxy message from chain provider to the websocket client
-        clientSocket.send(JSON.stringify({...chainProviderMessageJson, id: jsonMessage.id}))
-
-        // cleanup
-        delete onChainProviderMessage[id]
+        if (clientSocket.readyState === WebSocket.OPEN) {
+          clientSocket.send(JSON.stringify({...chainProviderMessageJson, id: jsonMessage.id}))
+        }
       }
-      // cleanup
-      setTimeout(() => {
-        delete onChainProviderMessage[id]
-      }, 1000 * 60 * 10).unref()
+      chainProviderSocket.send(encodeBsoRequest({...jsonMessage, id}))
     })
     clientSocket.on('close', () => {
       debug('websocket client disconnected', ip)

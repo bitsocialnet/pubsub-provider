@@ -1,5 +1,5 @@
 const {strict: assert} = require('node:assert')
-const {once} = require('node:events')
+const {on, once} = require('node:events')
 const http = require('node:http')
 const WebSocket = require('ws')
 const {startBsoProvider} = require('../src/bso-provider')
@@ -100,5 +100,38 @@ describe('.bso RPC proxy', () => {
       assert.equal(invalidId.id, null)
       assert.equal(forwarded.length, start)
     })
+  }
+})
+
+it('fails all pending registry reads with their original IDs when the upstream disconnects', async () => {
+  const upstream = new WebSocket.Server({port: 0, host: '127.0.0.1'})
+  await once(upstream, 'listening')
+  const proxy = startBsoProviderWs('ws://127.0.0.1:' + upstream.address().port, 0)
+  const [peer] = await once(upstream, 'connection')
+  const client = new WebSocket('ws://127.0.0.1:' + proxy.address().port)
+  try {
+    await once(client, 'open')
+    let received = 0
+    peer.on('message', () => {
+      if (++received === 2) peer.terminate()
+    })
+    const lookup = call(registry)
+    lookup.params[1] = 'safe' // use an uncached block tag
+    for (const id of [0, 'second']) {
+      client.send(JSON.stringify({jsonrpc: '2.0', id, ...lookup}))
+    }
+    const replies = []
+    for await (const [raw] of on(client, 'message', {signal: AbortSignal.timeout(1500)})) {
+      const {id, error} = JSON.parse(raw)
+      replies.push([id, error.code])
+      if (replies.length === 2) break
+    }
+    assert.equal(received, 2)
+    assert.deepEqual(replies, [[0, -32000], ['second', -32000]])
+  }
+  finally {
+    client.terminate()
+    proxy.close()
+    upstream.close()
   }
 })
