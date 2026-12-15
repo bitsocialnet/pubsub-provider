@@ -9,8 +9,8 @@ const shutdownKey = process.env.SHUTDOWN_KEY || (process.argv.includes('--shutdo
 // routes
 const {serverMetrics, sendMetrics} = require('./prometheus')
 const {proxySnsProvider, isSnsProvider} = require('./sns-provider')
-const {proxyEnsProvider} = require('./ens-provider')
-const {proxyEnsProviderWs} = require('./ens-provider-ws')
+const {proxyBsoProvider, startBsoProvider} = require('./bso-provider')
+const {proxyBsoProviderWs, startBsoProviderWs} = require('./bso-provider-ws')
 const {proxyIpfsGateway, rewriteIpfsGatewaySubdomainsHost} = require('./ipfs-gateway')
 const {proxyPreviewer} = require('./previewer')
 const {proxyPubsubProvider} = require('./pubsub-provider')
@@ -27,6 +27,9 @@ if (!process.env.DEBUG) {
 // use basic auth to have access to any ipfs api and /debug/, not just pubsub
 const basicAuthUsername = process.env.BASIC_AUTH_USERNAME
 const basicAuthPassword = process.env.BASIC_AUTH_PASSWORD
+
+startBsoProvider()
+startBsoProviderWs()
 
 // start ipfs
 require('./start-ipfs')
@@ -87,8 +90,8 @@ const startServer = (port) => {
   server.keepAliveTimeout = 0
 
   server.on('upgrade', (req, socket, head) => {
-    // .eth provider websocket
-    return proxyEnsProviderWs(req, socket, head)
+    // .bso registry proxy websocket
+    return proxyBsoProviderWs(req, socket, head)
   })
 
   server.on('request', async (req, res) => {
@@ -138,9 +141,9 @@ const startServer = (port) => {
       return proxySnsProvider(proxy, req, res)
     }
 
-    // .eth provider
+    // .bso registry proxy
     if ((req.method === 'POST' || req.method === 'OPTIONS') && req.url === '/') {
-      return proxyEnsProvider(proxy, req, res)
+      return proxyBsoProvider(proxy, req, res)
     }
 
     // delegated HTTP routing provider endpoints
