@@ -31,13 +31,13 @@ const swarmAddresses = [
 ]
 
 // list of http routers to use
-const httpRouterUrls = [
-  'https://routing.lol',
+const httpRouterUrls = [...new Set([
   'https://peers.pleb.bot',
-  'https://peers.plebpubsub.xyz',
-  'https://peers.forumindex.com',
+  'https://routing.lol',
+  'https://routerofbitsocial.xyz',
+  'https://bsotracker.online',
   ...envHttpRouterUrls,
-]
+])]
 
 ;(async () => {
   const versionMessage = ipfs(['version'], {stdio: 'pipe', encoding: 'utf-8'}).trim()
