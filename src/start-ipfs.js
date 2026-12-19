@@ -1,6 +1,6 @@
 require('dotenv').config({quiet: true})
 const config = require('./config')
-const envHttpRouterUrls = process.env.HTTP_ROUTER_URLS ? process.env.HTTP_ROUTER_URLS.split(',').map(url => url.trim()) : []
+const envHttpRouterUrls = process.env.HTTP_ROUTER_URLS ? process.env.HTTP_ROUTER_URLS.split(',').map(url => url.trim().replace(/\/+$/, '')).filter(Boolean) : []
 const Debug = require('debug')
 const debugIpfs = require('debug')(`${config.debugNamespace}:ipfs`)
 const {execFileSync, spawn} = require('child_process')
