@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@multiformats/multiaddr": "13.0.3",
-    "@pkcprotocol/kubo": "0.43.2-pkc.10",
+    "@pkcprotocol/kubo": "0.43.2-pkc.12",
     "check-disk-space": "3.4.0",
     "debug": "4.4.3",
     "dotenv": "17.4.2",
