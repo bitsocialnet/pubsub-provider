@@ -32,7 +32,10 @@ startBsoProvider()
 startBsoProviderWs()
 
 // start ipfs
-require('./start-ipfs')
+require('./start-ipfs').start().catch((error) => {
+  console.error('failed to start bundled Kubo', error)
+  process.exit(1)
+})
 
 // start proxy
 const proxy = httpProxy.createProxyServer({})

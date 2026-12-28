@@ -38,7 +38,7 @@ const httpRouterUrls = [...new Set([
   ...envHttpRouterUrls,
 ])]
 
-;(async () => {
+const start = async () => {
   const versionMessage = ipfs(['version'], {stdio: 'pipe', encoding: 'utf-8'}).trim()
   console.log(`using ${versionMessage} at ${ipfsBinaryPath}`)
 
@@ -70,10 +70,8 @@ const httpRouterUrls = [...new Set([
     }, 1000)
   }
   startIpfsAutoRestart()
-})().catch((e) => {
-  console.error('failed to start bundled Kubo', e)
-  process.exit(1)
-})
+  setInterval(ipfsGarbageCollect, 60 * 60 * 1000)
+}
 
 async function initIpfs() {
   // init ipfs binary
@@ -133,6 +131,9 @@ async function initIpfs() {
     'get-ipns': {RouterName: 'HttpRouterNotSupported'},
     'put-ipns': {RouterName: 'HttpRouterNotSupported'}
   }
+  // HTTP routers replace the DHT. A default DHT sweep would still try to
+  // announce via the inactive DHT, including on an existing Kubo volume.
+  ipfs(['config', '--json', 'Provide.DHT.SweepEnabled', 'false'])
   ipfs(['config', 'Routing.Type', 'custom'])
   ipfs(['config', '--json', 'Routing.Routers', JSON.stringify(httpRoutersConfig)])
   ipfs(['config', '--json', 'Routing.Methods', JSON.stringify(httpRoutersMethodsConfig)])
@@ -187,4 +188,5 @@ const ipfsGarbageCollect = async () => {
     console.error('failed ipfs garbage collect', e)
   }
 }
-setInterval(ipfsGarbageCollect, 60 * 60 * 1000)
+
+module.exports = {start, initIpfs}
