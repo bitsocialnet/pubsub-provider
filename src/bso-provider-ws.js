@@ -9,12 +9,10 @@ const cacheMaxAge = 1000 * 60 * 5
 const port = 29425
 const unavailable = {jsonrpc: '2.0', error: {code: -32000, message: 'Chain provider unavailable'}}
 
-let cache
-import('quick-lru').then(QuickLRU => {
-  cache = new QuickLRU.default({maxSize: 10000, maxAge: cacheMaxAge})
-})
+const QuickLRU = require('quick-lru').default
 
 const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, listenPort = port) => {
+  const cache = new QuickLRU({maxSize: 10000, maxAge: cacheMaxAge})
   if (!chainProviderUrl) {
     return
   }
@@ -106,7 +104,7 @@ const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, 
       }
 
       const cacheKey = JSON.stringify([jsonMessage.method, jsonMessage.params])
-      const cached = cache?.get(cacheKey)
+      const cached = cache.get(cacheKey)
       debug('received from websocket client', jsonMessage, {cached: !!cached, chainProviderSocketState: getChainProviderSocketState()}, ip)
       if (cached) {
         clientSocket.send(JSON.stringify({...cached, id: jsonMessage.id}))
@@ -125,7 +123,7 @@ const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, 
         delete onChainProviderMessage[id]
         // cache successful response
         if (!chainProviderMessageJson.error) {
-          cache?.set(cacheKey, chainProviderMessageJson)
+          cache.set(cacheKey, chainProviderMessageJson)
         }
 
         // proxy message from chain provider to the websocket client
@@ -142,6 +140,7 @@ const startBsoProviderWs = (chainProviderUrl = process.env.ETH_PROVIDER_URL_WS, 
       console.error('websocket client error:', error, ip)
     })
   })
+  server.getChainProviderSocketState = getChainProviderSocketState
   return server
 }
 

@@ -24,10 +24,8 @@ catch (e) {}
 
 const noChainProviderUrlErrorMessage = `env variable 'SOL_PROVIDER_URL' not defined`
 
-let cache
-import('quick-lru').then(QuickLRU => {
-  cache = new QuickLRU.default({maxSize: 10000, maxAge: cacheMaxAge})
-})
+const QuickLRU = require('quick-lru').default
+const cache = new QuickLRU({maxSize: 10000, maxAge: cacheMaxAge})
 
 const replaceId = (jsonStr, id) => {
   try {
@@ -96,7 +94,7 @@ proxy.on('proxyRes', async (proxyRes, req, res) => {
 
       if (!resBody.includes('"error":')) { // shouldn't happen with res.statusCode === 200, but just in case
         const reqBody = replaceId(req.jsonBody, '') // remove id field or caching wont work
-        cache?.set(reqBody, resBody)
+        cache.set(reqBody, resBody)
       }
     }
     catch (e) {}
@@ -181,7 +179,7 @@ const startServer = (port) => {
     }
 
     // handle cache
-    const cached = cache?.get(replaceId(jsonBody, '')) // remove id field or caching wont work)
+    const cached = cache.get(replaceId(jsonBody, '')) // remove id field or caching wont work)
 
     // rate limit non-cached non-sns requests
     if (!cached && await isRateLimited(req.headers['x-forwarded-for'])) {
@@ -214,11 +212,12 @@ const startServer = (port) => {
   })
   server.on('error', console.error)
 
-  server.listen(port)
+  server.listen(port, '127.0.0.1')
   console.log(`sns proxy server listening on port ${port}`)
+  return server
 }
 const port = 29554
-startServer(port)
+const startSnsProvider = () => startServer(port)
 
 const getBodyChunks = (req) => new Promise((resolve, reject) => {
   let body = ''
@@ -249,4 +248,4 @@ const isSnsProvider = (req) =>
   && (req.method === 'POST' || req.method === 'OPTIONS')
   && (req.headers['access-control-request-headers']?.includes('solana-client') || req.headers['solana-client'])
 
-module.exports = {proxySnsProvider, isSnsProvider}
+module.exports = {proxySnsProvider, isSnsProvider, startSnsProvider}

@@ -8,7 +8,7 @@ const shutdownKey = process.env.SHUTDOWN_KEY || (process.argv.includes('--shutdo
 
 // routes
 const {serverMetrics, sendMetrics} = require('./prometheus')
-const {proxySnsProvider, isSnsProvider} = require('./sns-provider')
+const {proxySnsProvider, isSnsProvider, startSnsProvider} = require('./sns-provider')
 const {proxyBsoProvider, startBsoProvider} = require('./bso-provider')
 const {proxyBsoProviderWs, startBsoProviderWs} = require('./bso-provider-ws')
 const {proxyIpfsGateway, rewriteIpfsGatewaySubdomainsHost} = require('./ipfs-gateway')
@@ -28,11 +28,15 @@ if (!process.env.DEBUG) {
 const basicAuthUsername = process.env.BASIC_AUTH_USERNAME
 const basicAuthPassword = process.env.BASIC_AUTH_PASSWORD
 
+startSnsProvider()
 startBsoProvider()
 startBsoProviderWs()
 
 // start ipfs
-require('./start-ipfs')
+require('./start-ipfs').start().catch((error) => {
+  console.error('failed to start bundled Kubo', error)
+  process.exit(1)
+})
 
 // start proxy
 const proxy = httpProxy.createProxyServer({})
@@ -75,7 +79,8 @@ proxy.on('proxyReq', function(proxyReq, req, res, options) {
 
 proxy.on('error', (e, req, res) => {
   console.error(e)
-  // if not ended, will hang forever
+  if (res.destroyed || res.writableEnded) return
+  if (res.headersSent) return res.destroy()
   res.statusCode = 502
   res.setHeader('Content-Type', 'text/plain')
   res.end(`502 Bad Gateway: ${e.message}`)
@@ -121,7 +126,6 @@ const startServer = (port) => {
     // secret shutdown endpoint, useful for healthcheck restarts
     if (shutdownKey && req.url === `/${shutdownKey}`) {
       res.end()
-      console.log(req.method, req.url, req.rawHeaders)
       console.log('shutdown key requested, shutting down...')
       process.exit()
     }
@@ -132,7 +136,7 @@ const startServer = (port) => {
 
     // ipfs gateway endpoints
     const subdomains = req.headers.host?.split('.') || []
-    if ((req.method === 'GET' || req.method === 'OPTIONS') && (subdomains[1] === 'ipfs' || subdomains[1] === 'ipns' || req.url.startsWith('/ipfs') || req.url.startsWith('/ipns'))) {
+    if ((req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') && (subdomains[1] === 'ipfs' || subdomains[1] === 'ipns' || req.url.startsWith('/ipfs') || req.url.startsWith('/ipns'))) {
       return proxyIpfsGateway(proxy, req, res)
     }
 

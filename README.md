@@ -78,6 +78,10 @@ Set `ETH_PROVIDER_URL` for HTTP or `ETH_PROVIDER_URL_WS` for WebSocket access to
 
 Kubo comes from the npm package [`@pkcprotocol/kubo`](https://www.npmjs.com/package/@pkcprotocol/kubo), pinned in `package.json`. `npm install` downloads the binary for your platform from the [pkcprotocol/kubo releases](https://github.com/pkcprotocol/kubo/releases) and checks its sha512. If that didn't happen, it's downloaded on first start. Builds exist for linux amd64, arm64 and riscv64, macOS, FreeBSD, OpenBSD and Windows; there are none for 32-bit ARM or x86. To use a Kubo binary of your own, set `KUBO_BINARY=/path/to/ipfs`.
 
+The provider uses its configured HTTP routers and disables Kubo's DHT provide sweep on every startup. Set `HTTP_ROUTER_URLS` to append comma-separated endpoints.
+
+The public gateway validates the requested file, including paths inside IPNS records. It accepts Bitsocial JSON up to 32 MiB and responds with 413 for larger files. Alternate block and archive formats return 406. The gateway reuses a validated IPNS root for up to 60 seconds and serves its checked IPFS path. Child paths are checked separately.
+
 An existing Kubo repo is kept when the Kubo version changes: Kubo runs with `--migrate`, which upgrades the repo in place.
 
 If you also run `bitsocial-seeder`, keep this provider on swarm port `4002` or another non-`4001` port.
@@ -113,7 +117,9 @@ npm install
 npm start -- [--ipfs-gateway-use-subdomains] [--shutdown-key <secret-key>]
 ```
 
-Run tests:
+Run the local proxy tests and Kubo configuration checks without a running provider or public peers with `npm run test:offline`.
+
+Run the integration tests with a running provider:
 
 ```sh
 npm test

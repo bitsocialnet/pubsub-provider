@@ -11,10 +11,7 @@ const cacheMaxAge = 1000 * 60 * 5
 const port = 29553
 const noChainProviderUrlErrorMessage = `env variable 'ETH_PROVIDER_URL' not defined`
 
-let cache
-import('quick-lru').then(QuickLRU => {
-  cache = new QuickLRU.default({maxSize: 10000, maxAge: cacheMaxAge})
-})
+const QuickLRU = require('quick-lru').default
 
 // start proxy
 const proxy = httpProxy.createProxyServer({})
@@ -57,7 +54,7 @@ proxy.on('proxyRes', async (proxyRes, req, res) => {
     try {
       const chunks = await getBodyChunks(proxyRes)
       const response = JSON.parse(Buffer.concat(chunks).toString())
-      if (!response.error) cache?.set(req.cacheKey, response)
+      if (!response.error) req.responseCache?.set(req.cacheKey, response)
     }
     catch (e) {}
   }
@@ -69,6 +66,7 @@ proxy.on('upgrade', (req, socket, head) => {
 
 // start server
 const startBsoProvider = (chainProviderUrl = process.env.ETH_PROVIDER_URL, listenPort = port) => {
+  const cache = new QuickLRU({maxSize: 10000, maxAge: cacheMaxAge})
   const server = http.createServer()
 
   // never timeout the keep alive connection
@@ -118,8 +116,9 @@ const startBsoProvider = (chainProviderUrl = process.env.ETH_PROVIDER_URL, liste
     }
 
     // handle cache
+    req.responseCache = cache
     req.cacheKey = JSON.stringify([body.method, body.params])
-    const cached = cache?.get(req.cacheKey)
+    const cached = cache.get(req.cacheKey)
     debug(req.method, req.url, req.headers, body, `cached: ${!!cached}`)
     if (cached) {
       res.setHeader('Content-Type', 'application/json')
