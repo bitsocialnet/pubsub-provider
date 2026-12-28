@@ -4,6 +4,18 @@ const os = require('node:os')
 const path = require('node:path')
 const {expect} = require('chai')
 
+it('loads the provider routes together from a cold process without listening on import', () => {
+  // A dynamic import of QuickLRU racing its first require fails on Node 24.
+  // Loading suites one at a time in one Mocha process can hide the race.
+  execFileSync(process.execPath, ['-e', `
+    require('./src/sns-provider')
+    require('./src/bso-provider')
+    require('./src/bso-provider-ws')
+    require('./src/ipfs-gateway')
+    require('./src/http-routing-provider')
+  `], {cwd: path.join(__dirname, '..'), timeout: 5000})
+})
+
 describe('bundled Kubo configuration', function () {
   this.timeout(60_000)
 

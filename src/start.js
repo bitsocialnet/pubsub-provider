@@ -8,7 +8,7 @@ const shutdownKey = process.env.SHUTDOWN_KEY || (process.argv.includes('--shutdo
 
 // routes
 const {serverMetrics, sendMetrics} = require('./prometheus')
-const {proxySnsProvider, isSnsProvider} = require('./sns-provider')
+const {proxySnsProvider, isSnsProvider, startSnsProvider} = require('./sns-provider')
 const {proxyBsoProvider, startBsoProvider} = require('./bso-provider')
 const {proxyBsoProviderWs, startBsoProviderWs} = require('./bso-provider-ws')
 const {proxyIpfsGateway, rewriteIpfsGatewaySubdomainsHost} = require('./ipfs-gateway')
@@ -28,6 +28,7 @@ if (!process.env.DEBUG) {
 const basicAuthUsername = process.env.BASIC_AUTH_USERNAME
 const basicAuthPassword = process.env.BASIC_AUTH_PASSWORD
 
+startSnsProvider()
 startBsoProvider()
 startBsoProviderWs()
 
