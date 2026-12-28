@@ -125,7 +125,6 @@ const startServer = (port) => {
     // secret shutdown endpoint, useful for healthcheck restarts
     if (shutdownKey && req.url === `/${shutdownKey}`) {
       res.end()
-      console.log(req.method, req.url, req.rawHeaders)
       console.log('shutdown key requested, shutting down...')
       process.exit()
     }
@@ -136,7 +135,7 @@ const startServer = (port) => {
 
     // ipfs gateway endpoints
     const subdomains = req.headers.host?.split('.') || []
-    if ((req.method === 'GET' || req.method === 'OPTIONS') && (subdomains[1] === 'ipfs' || subdomains[1] === 'ipns' || req.url.startsWith('/ipfs') || req.url.startsWith('/ipns'))) {
+    if ((req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') && (subdomains[1] === 'ipfs' || subdomains[1] === 'ipns' || req.url.startsWith('/ipfs') || req.url.startsWith('/ipns'))) {
       return proxyIpfsGateway(proxy, req, res)
     }
 

@@ -141,6 +141,42 @@ describe('ipfs gateway', () => {
     req.end()
   })
 
+  it('leaves other services on the shared proxy alone when subdomains are enabled', () => {
+    const gateway = requireWithEnv({IPFS_GATEWAY_USE_SUBDOMAINS: 'true'}, '../src/ipfs-gateway')
+    const proxy = httpProxy.createProxyServer({})
+    gateway.rewriteIpfsGatewaySubdomainsHost(proxy)
+    const upstream = {statusCode: 200, headers: {}, pipe: () => { throw Error('unrelated response piped') }}
+    const downstream = {writeHead: () => { throw Error('unrelated headers written') }}
+    proxy.emit('proxyRes', upstream, {url: '/'}, downstream)
+    expect(upstream.headers).to.deep.equal({})
+  })
+
+  it('accepts only a Kubo subdomain redirect on the redirect-only path', async () => {
+    const gateway = requireWithEnv({IPFS_GATEWAY_USE_SUBDOMAINS: 'true'}, '../src/ipfs-gateway')
+    const proxy = httpProxy.createProxyServer({})
+    gateway.rewriteIpfsGatewaySubdomainsHost(proxy)
+    const {Readable} = require('stream')
+    const check = (statusCode, location) => new Promise((resolve, reject) => {
+      const headers = {}
+      const req = {method: 'GET', headers: {host: 'example.invalid:8000'}, url: `/ipfs/${fileCid}?download=true`}
+      const res = {
+        setHeader: (k, v) => { headers[k] = v },
+        writeHead: (code, extra) => { res.statusCode = code; Object.assign(headers, extra); return res },
+        end: () => resolve({status: res.statusCode, location: headers.location})
+      }
+      proxy.web = () => {
+        const response = Object.assign(Readable.from(['body']), {statusCode, headers: {location}})
+        proxy.emit('proxyRes', response, req, res)
+      }
+      gateway.proxyIpfsGateway(proxy, req, res).catch(reject)
+    })
+    expect(await check(301, `http://${fileCid}.ipfs.localhost/?download=true`)).to.deep.equal({
+      status: 301, location: `https://${fileCid}.ipfs.example.invalid:8000/?download=true`
+    })
+    expect((await check(200)).status).to.equal(502)
+    expect((await check(301, 'https://other.invalid/')).status).to.equal(502)
+  })
+
   it('serves Bitsocial content', async () => {
     const res = await get(`/ipfs/${fileCid}`)
     expect(res).to.deep.equal({status: 200, body: 'served by gateway'})

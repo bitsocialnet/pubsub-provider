@@ -11,6 +11,7 @@ const maxSize = 32 * 1024 * 1024
 const bitsocialErrorMessage = 'this ipfs gateway only serves Bitsocial content'
 const ipfsApiUrl = config.ipfsApiBaseUrl
 const ipfsGatewayUrl = config.ipfsGatewayOrigin
+const gatewayRequest = Symbol('gateway request')
 const redirectOnly = Symbol('gateway redirect')
 const mutableRequest = Symbol('mutable request')
 // Refresh only on demand. A name is never a blanket validation for its children.
@@ -18,6 +19,7 @@ const validatedRoots = new QuickLRU({maxSize: 5000, maxAge: 60_000})
 
 const rewriteIpfsGatewaySubdomainsHost = (proxy) => {
   proxy.on('proxyRes', (proxyRes, req, res) => {
+    if (!req[gatewayRequest]) return
     if (req[mutableRequest]) {
       // The gateway sees an immutable path, but the client requested a name.
       proxyRes.headers['cache-control'] = 'no-cache'
@@ -27,47 +29,33 @@ const rewriteIpfsGatewaySubdomainsHost = (proxy) => {
     proxyRes.headers['access-control-allow-origin'] = '*' // fix error 'has been blocked by CORS policy'
     proxyRes.headers['access-control-allow-headers'] = '*' // if-none-match won't work without it
 
-    if (!req[redirectOnly]) {
-      res.writeHead(proxyRes.statusCode, proxyRes.headers)
-      proxyRes.pipe(res)
-      return
-    }
+    if (!req[redirectOnly]) return
 
-    if (proxyRes.statusCode < 300 || proxyRes.statusCode >= 400 || !proxyRes.headers.location) {
-      proxyRes.resume()
+    // A redirect is the only response allowed before checking the content.
+    // Avoid buffering its body or copying unrelated headers from Kubo.
+    proxyRes.resume()
+    let destination
+    try {
+      const location = new URL(proxyRes.headers.location)
+      const host = req.headers.host
+      if (proxyRes.statusCode >= 300 && proxyRes.statusCode < 400 &&
+          /^[a-z0-9-]+\.(ipfs|ipns)\.localhost$/i.test(location.hostname) &&
+          host && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)) {
+        const origin = location.hostname.slice(0, -'localhost'.length) + host
+        destination = 'https://' + origin + location.pathname + location.search + location.hash
+      }
+    } catch {}
+    if (!destination) {
       res.writeHead(502).end('Expected a subdomain redirect')
       return
     }
-
-    // wait for body
-    let body = ''
-    proxyRes.on('data', (chunk) => {body += chunk})
-    proxyRes.on('end', () => {
-      // rewrite 'localhost' in redirect header
-      const location = proxyRes.headers.location
-      const rewrittenLocation = location.replace('localhost', req.headers.host).replace('http://', 'https://')
-      // rewrite 'localhost' in redirect body
-      const rewrittenBody = body.replace(location, rewrittenLocation)
-
-      // proxy headers
-      Object.keys(proxyRes.headers).forEach((header) => res.setHeader(header, proxyRes.headers[header]))
-      res.setHeader('location', rewrittenLocation)
-      res.setHeader('content-length', Buffer.byteLength(rewrittenBody))
-      res.statusCode = 301
-
-      // fix error 'CORS preflight did not succeed'
-      if (req.method === 'OPTIONS') {
-        res.statusCode = 204
-      }
-
-      // proxy body
-      res.end(rewrittenBody)
-    })
+    res.writeHead(301, {location: destination, 'access-control-allow-origin': '*'}).end()
   })
 }
 
 const proxyIpfsGateway = async (proxy, req, res) => {
-  debugGateway(req.method, req.headers.host, req.url, req.rawHeaders)
+  req[gatewayRequest] = true
+  debugGateway(req.method, req.headers.host, req.url.split('?')[0])
 
   // kubo doesn't handle OPTIONS optimally at the moment
   // until fixed, send response ourselves
@@ -83,6 +71,7 @@ const proxyIpfsGateway = async (proxy, req, res) => {
     return
   }
 
+  res.setHeader('access-control-allow-origin', '*')
   // Only serve the same UnixFS representation the content check reads.
   const queryAt = req.url.indexOf('?')
   const query = queryAt < 0 ? '' : req.url.slice(queryAt)
@@ -169,7 +158,7 @@ const proxyIpfsGateway = async (proxy, req, res) => {
   } else {
     req.url = '/ipfs/' + cid + (suffix ? '/' + suffix : '') + query
   }
-  proxy.web(req, res, {target: ipfsGatewayUrl, headers, selfHandleResponse: ipfsGatewayUseSubdomains})
+  proxy.web(req, res, {target: ipfsGatewayUrl, headers})
 }
 
 // Check the whole resolved target, including any path embedded in the IPNS record.

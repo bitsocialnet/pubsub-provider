@@ -7,6 +7,8 @@ if (options['exit-code']) {
   process.exit(Number(options['exit-code']))
 }
 
+if (options['ignore-term']) process.on('SIGTERM', () => {})
+
 const stdoutBytes = Number(options['stdout-bytes'] || 0)
 const readyDelayMs = Number(options['ready-delay-ms'] || 0)
 const line = `${'.'.repeat(1023)}\n`

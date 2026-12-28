@@ -97,6 +97,27 @@ describe('ipfs daemon', () => {
     }
   })
 
+  it('escalates once when a ready but unhealthy daemon ignores SIGTERM', async function () {
+    if (process.platform === 'win32') return this.skip()
+    const failures = []
+    let exits = 0
+    const child = await startFakeIpfsDaemon(['--ignore-term=yes'], {
+      healthCheckIntervalMs: 15,
+      shutdownTimeoutMs: 45,
+      healthChecks: {gateway: async () => 'unhealthy'},
+      onHealthCheckFailure: (...args) => failures.push(args),
+      onExit: () => { exits++ }
+    })
+    try {
+      if (!hasExited(child)) await Promise.race([once(child, 'exit'), sleep(1000)])
+      expect(child.signalCode).to.equal('SIGKILL')
+      expect(failures).to.deep.equal([['gateway', true]])
+      expect(exits).to.equal(1)
+    } finally {
+      if (!hasExited(child)) child.kill('SIGKILL')
+    }
+  })
+
   it('kills the daemon when a health check throws', async () => {
     const healthChecks = [async () => {
       throw Error('health check threw')
