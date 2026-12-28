@@ -17,6 +17,7 @@ const path = require('path')
 const {performance, monitorEventLoopDelay} = require('perf_hooks')
 const {Pool} = require('undici')
 const {LossTrace} = require('./loss-trace')
+const {pacePublishes} = require('./paced-publisher')
 const trace = new LossTrace()
 
 const numberEnv = (name, defaultValue) => {
@@ -30,6 +31,7 @@ const numberEnv = (name, defaultValue) => {
 const config = {
   scenario: process.env.STRESS_SCENARIO || 'users',
   label: process.env.STRESS_LABEL || 'unlabeled',
+  pacePublisher: process.env.STRESS_PACE_PUBLISHER === 'true',
   providerUrl: 'http://provider:8000',
   providerAuth: 'Basic ' + Buffer.from('stress:stress').toString('base64'),
   communityApi: 'http://community:5001/api/v0',
@@ -509,12 +511,18 @@ const main = async () => {
 
   // publish every topic every interval, spread evenly over the interval
   const publishTimers = []
-  for (let topicIndex = 0; topicIndex < topicCount; topicIndex++) {
-    const offset = Math.floor(topicIndex * config.publishIntervalMs / topicCount)
-    publishTimers.push(setTimeout(() => {
-      publish(topicIndex)
-      publishTimers.push(setInterval(() => publish(topicIndex), config.publishIntervalMs))
-    }, offset))
+  let paced
+  if (config.pacePublisher) {
+    log('Diagnostic comparison only: paced publishing after stalls')
+    paced = pacePublishes({topics: topicCount, intervalMs: config.publishIntervalMs, durationMs: config.durationMs, publish})
+  } else {
+    for (let topicIndex = 0; topicIndex < topicCount; topicIndex++) {
+      const offset = Math.floor(topicIndex * config.publishIntervalMs / topicCount)
+      publishTimers.push(setTimeout(() => {
+        publish(topicIndex)
+        publishTimers.push(setInterval(() => publish(topicIndex), config.publishIntervalMs))
+      }, offset))
+    }
   }
 
   // subscribe, at most STRESS_RAMP_PER_SECOND new subscriptions a second
@@ -578,6 +586,7 @@ const main = async () => {
     clearInterval(timer)
   }
   clearInterval(churnTimer)
+  const cadence = paced ? await paced : undefined
   const runEndMs = Date.now() - startedAt
   await sample()
   clearInterval(sampleTimer)
@@ -618,6 +627,9 @@ const main = async () => {
   if (stats.publish.failed > 0) {
     invalidReasons.push(`${stats.publish.failed} publishes to the community node failed: the configured load was not sent`)
   }
+  if (cadence && cadence.sent !== cadence.planned) {
+    invalidReasons.push(`paced publisher sent ${cadence.sent} of ${cadence.planned} scheduled messages`)
+  }
   const valid = invalidReasons.length === 0
   const pass = valid && criteria.every(c => c.pass)
   const verdict = !valid ? 'INVALID' : pass ? 'PASS' : 'FAIL'
@@ -628,7 +640,7 @@ const main = async () => {
     pass,
     verdict,
     loadgenMaxStallMs,
-    diagnostics: trace.summary(),
+    diagnostics: {...trace.summary(), cadence},
     invalidReasons,
     criteria,
     config: {...config, providerAuth: undefined},

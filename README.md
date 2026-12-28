@@ -143,6 +143,15 @@ Reports (JSON, with metrics sampled every 10 s) and provider logs go to `test/st
 
 To investigate drops, enable publisher tracing on a full workflow run or set `STRESS_TRACE_PUBLISHER=true` locally. The filtered community log includes a sample validation, queue drops and validations taking at least 100 ms. If the runner warns that the publisher trace is incomplete, check the log format before interpreting a lack of stalls. Use a separate run without debug logging for a release decision.
 
+To distinguish stalls in the load generator from drops in Kubo, run a separate
+comparison with paced publishing (`STRESS_PACE_PUBLISHER=true` or the full
+workflow's diagnostic option). A pause can align many independent topic timers
+and repeat that burst on later cycles. The comparison uses a single clock and
+catches up at up to twice the configured rate. Its report records planned and
+sent counts. Missing the schedule by more than one second invalidates the run.
+This option leaves the release workload and pass criteria unchanged. Use the
+default timers with tracing **and** pacing off for the release decision.
+
 Change the load with the `STRESS_*` variables in `test/stress/loadgen.js` and `test/stress/run.sh`, for example:
 
 ```sh
