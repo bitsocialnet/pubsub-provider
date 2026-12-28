@@ -16,7 +16,7 @@
     "start": "node src/start",
     "docker:start": "docker compose up --build",
     "test": "mocha test/**/*.test.js",
-    "test:offline": "mocha --timeout 10000 test/bso-provider.test.js test/bso-provider-ws.test.js test/http-routing-provider.test.js test/ipfs-daemon.test.js test/ipfs-gateway.test.js test/pubsub-provider-proxy.test.js test/ipfs-config.test.js test/stress-loss-trace.test.js",
+    "test:offline": "mocha --timeout 10000 test/bso-provider.test.js test/bso-provider-ws.test.js test/http-routing-provider.test.js test/ipfs-daemon.test.js test/ipfs-gateway.test.js test/pubsub-provider-proxy.test.js test/ipfs-config.test.js test/stress-loss-trace.test.js test/stress-run.test.js",
     "test:browser": "karma start config/karma.conf.js",
     "stress": "test/stress/run.sh",
     "stress:smoke": "STRESS_USERS=1000 STRESS_CLIENTS=2 STRESS_SUBS_PER_CLIENT=500 STRESS_DURATION=120 test/stress/run.sh"

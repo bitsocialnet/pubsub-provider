@@ -36,10 +36,12 @@ for scenario in $scenarios; do
   compose logs --no-color provider > "results/${STRESS_LABEL}-${scenario}-provider.log" 2>&1 || true
   if [ "${STRESS_TRACE_PUBLISHER:-}" = true ]; then
     # Keep one validation line to confirm tracing worked, plus drops and stalls.
-    compose logs --no-color community 2>&1 | awk '
+    if ! compose logs --no-color community 2>&1 | awk '
       /dropping message|throttled|punted|queue full/ {print; next}
-      /validation done/ && (!seen++ || /duration=([0-9][0-9][0-9]+(\.[0-9]+)?ms|[0-9]+(\.[0-9]+)?s)( |$)/) {print}
-    ' > "results/${STRESS_LABEL}-${scenario}-community.log"
+      /validation done/ && (!seen++ || /duration=([0-9][0-9][0-9]+(\.[0-9]+)?ms|([0-9]+h)?([0-9]+m)?[0-9]+(\.[0-9]+)?s)( |$)/) {print}
+    ' > "results/${STRESS_LABEL}-${scenario}-community.log"; then
+      echo "Warning: incomplete publisher trace for $scenario" >&2
+    fi
   fi
 done
 exit "$status"

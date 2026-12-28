@@ -32,6 +32,12 @@ class LossTrace {
     }
   }
 
+  // A stream can drop before the publisher answers. A failed request makes
+  // the run invalid, but it does not belong in the missing-delivery sample.
+  failed(message) {
+    this.losses.delete(message)
+  }
+
   summary() {
     return {
       maxPublishesPer10ms: this.maxPublishesPer10ms,

@@ -368,6 +368,7 @@ const publishOnce = async (topicIndex) => {
     stats.delivery.expected += expecting.length
   } catch (e) {
     // never published: nobody should receive it
+    trace.failed(record)
     stats.publish.failed++
     countReason(stats.publish.failures, e.message.slice(0, 120))
     for (const subscription of expecting) subscription.expected.delete(seq)
@@ -542,12 +543,12 @@ const main = async () => {
 
   // churn: every minute, a share of the subscriptions leave and come back
   const churnTimer = setInterval(() => {
-    trace.lastChurnAt = Date.now()
     const live = topicSubscriptions.flatMap(set => [...set])
     const count = Math.round(live.length * config.churnPerMinute)
     for (let i = 0; i < count; i++) {
       const subscription = live.splice(Math.floor(Math.random() * live.length), 1)[0]
       if (!subscription || subscription.closing) continue
+      trace.lastChurnAt = Date.now()
       stats.churned++
       leaveTopic(subscription)
       subscription.close()

@@ -25,6 +25,14 @@ describe('stress loss diagnostics', () => {
     expect(summary.losses[1].reasons).to.deep.equal({drain: 1})
   })
 
+  it('discards a sample when publication fails after a subscription drops', () => {
+    const trace = new LossTrace()
+    const first = trace.publish(0, 9, 1000)
+    trace.lost(first, {id: 20, readyAt: 12}, 'dropped')
+    trace.failed(first)
+    expect(trace.summary().losses).to.deep.equal([])
+  })
+
   it('bounds retained samples and keeps counting losses on already sampled publishes', () => {
     const trace = new LossTrace()
     const first = trace.publish(0, 0, 0)
