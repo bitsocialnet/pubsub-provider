@@ -141,7 +141,7 @@ Each scenario runs for 30 minutes. Every topic gets a 1 KB message every 5 secon
 
 Reports (JSON, with metrics sampled every 10 s) and provider logs go to `test/stress/results/`. The JSON includes the peak number of publish attempts in a fixed 10 ms window. For up to 128 publishes with missing deliveries it records the topic, sequence, timing, expected and missing counts, and up to ten affected subscription IDs. All missed deliveries count toward failure, including those outside the sample.
 
-To investigate drops, enable publisher tracing on a full workflow run or set `STRESS_TRACE_PUBLISHER=true` locally. The filtered community log includes a sample validation, queue drops and validations taking at least 100 ms. Use a separate run without debug logging for a release decision.
+To investigate drops, enable publisher tracing on a full workflow run or set `STRESS_TRACE_PUBLISHER=true` locally. The filtered community log includes a sample validation, queue drops and validations taking at least 100 ms. If the runner warns that the publisher trace is incomplete, check the log format before interpreting a lack of stalls. Use a separate run without debug logging for a release decision.
 
 Change the load with the `STRESS_*` variables in `test/stress/loadgen.js` and `test/stress/run.sh`, for example:
 
