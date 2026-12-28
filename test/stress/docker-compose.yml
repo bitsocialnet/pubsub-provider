@@ -25,6 +25,8 @@ services:
     image: pubsub-provider:stress
     pull_policy: never
     entrypoint: ["tini", "--", "sh", "/stress/community-node.sh"]
+    environment:
+      - STRESS_TRACE_PUBLISHER
     volumes:
       - ./community-node.sh:/stress/community-node.sh:ro
     ulimits:

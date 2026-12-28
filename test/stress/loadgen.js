@@ -16,6 +16,8 @@ const fs = require('fs')
 const path = require('path')
 const {performance, monitorEventLoopDelay} = require('perf_hooks')
 const {Pool} = require('undici')
+const {LossTrace} = require('./loss-trace')
+const trace = new LossTrace()
 
 const numberEnv = (name, defaultValue) => {
   const value = Number(process.env[name] || defaultValue)
@@ -123,7 +125,7 @@ const newSubscription = (topicIndex, owner) => ({
   // ready: Kubo answered and messages flow
   readyAt: undefined,
   closing: false,
-  // sequence number -> publish time, of messages this subscription should receive
+  // sequence number -> publish record, of messages this subscription should receive
   expected: new Map()
 })
 
@@ -161,8 +163,9 @@ const onMessage = (subscription, data) => {
 
 // stops expecting messages, counting those it should have had by now as lost
 const settleExpectations = (subscription, now, all) => {
-  for (const [seq, publishedAt] of subscription.expected) {
-    if (now - publishedAt >= config.lostAfterMs) {
+  for (const [seq, message] of subscription.expected) {
+    if (now - message.publishedAt >= config.lostAfterMs) {
+      trace.lost(message, subscription, 'timeout')
       stats.delivery.lost++
     } else if (all) {
       stats.delivery.undetermined++
@@ -187,6 +190,7 @@ const onDropped = (subscription, reason, resubscribe) => {
   countReason(stats.dropped.reasons, reason)
   // the stream is gone: every message it still expected is lost
   topicSubscriptions[subscription.topicIndex].delete(subscription)
+  for (const message of subscription.expected.values()) trace.lost(message, subscription, 'dropped')
   stats.delivery.lost += subscription.expected.size
   subscription.expected.clear()
   if (!stopping) setTimeout(resubscribe, 1000)
@@ -333,10 +337,12 @@ const publishOnce = async (topicIndex) => {
   const publishedAt = Date.now()
   const header = JSON.stringify({run: runId, topic: topicIndex, seq, publishedAt, pad: ''})
   const message = JSON.stringify({run: runId, topic: topicIndex, seq, publishedAt, pad: 'x'.repeat(Math.max(0, config.messageBytes - header.length))})
+  const record = trace.publish(topicIndex, seq, publishedAt)
   const expecting = []
   for (const subscription of topicSubscriptions[topicIndex]) {
     if (!subscription.closing && subscription.readyAt <= publishedAt - config.readyGraceMs) {
-      subscription.expected.set(seq, publishedAt)
+      subscription.expected.set(seq, record)
+      record.expected++
       expecting.push(subscription)
     }
   }
@@ -362,6 +368,7 @@ const publishOnce = async (topicIndex) => {
     stats.delivery.expected += expecting.length
   } catch (e) {
     // never published: nobody should receive it
+    trace.failed(record)
     stats.publish.failed++
     countReason(stats.publish.failures, e.message.slice(0, 120))
     for (const subscription of expecting) subscription.expected.delete(seq)
@@ -541,6 +548,7 @@ const main = async () => {
     for (let i = 0; i < count; i++) {
       const subscription = live.splice(Math.floor(Math.random() * live.length), 1)[0]
       if (!subscription || subscription.closing) continue
+      trace.lastChurnAt = Date.now()
       stats.churned++
       leaveTopic(subscription)
       subscription.close()
@@ -593,6 +601,7 @@ const main = async () => {
   for (const set of topicSubscriptions) {
     for (const subscription of set) {
       // still waiting on a message after the drain: lost
+      for (const message of subscription.expected.values()) trace.lost(message, subscription, 'drain')
       stats.delivery.lost += subscription.expected.size
       subscription.expected.clear()
     }
@@ -619,6 +628,7 @@ const main = async () => {
     pass,
     verdict,
     loadgenMaxStallMs,
+    diagnostics: trace.summary(),
     invalidReasons,
     criteria,
     config: {...config, providerAuth: undefined},
