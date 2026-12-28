@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: stress-smoke-${{ github.ref }}-${{ inputs.full || false }}
+  group: stress-smoke-${{ github.ref }}-${{ inputs.full || false }}-${{ inputs.full && inputs.trace_publisher || false }}
   cancel-in-progress: true
 
 jobs:
