@@ -80,6 +80,10 @@ Kubo comes from the npm package [`@pkcprotocol/kubo`](https://www.npmjs.com/pack
 
 The provider uses its configured HTTP routers and disables Kubo's DHT provide sweep on every startup. Set `HTTP_ROUTER_URLS` to append comma-separated endpoints.
 
+When many clients publish at once, Kubo can return success and still drop messages from its peer queues. The proxy starts up to four `POST /api/v0/pubsub/pub` requests per 2 ms interval. It streams the bodies to Kubo and keeps up to 256 additional requests waiting in arrival order. If the queue is full or a request has waited a second, the proxy returns HTTP 503 with `Retry-After: 1` without forwarding that request. Subscriptions and preflight requests bypass this queue.
+
+This reduces bursts from clients publishing through this proxy. Other peers control their own outbound queues. A successful publish still does not guarantee delivery.
+
 The public gateway validates the requested file, including paths inside IPNS records. It accepts Bitsocial JSON up to 32 MiB and responds with 413 for larger files. Alternate block and archive formats return 406. The gateway reuses a validated IPNS root for up to 60 seconds and serves its checked IPFS path. Child paths are checked separately.
 
 An existing Kubo repo is kept when the Kubo version changes: Kubo runs with `--migrate`, which upgrades the repo in place.
