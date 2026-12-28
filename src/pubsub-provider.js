@@ -4,6 +4,7 @@ const {URL} = require('url')
 const config = require('./config')
 const debug = require('debug')(`${config.debugNamespace}:pubsub-provider`)
 const metrics = require('./prometheus')
+const {withPublishQueue} = require('./publish-queue')
 
 // NOTE: don't use http-proxy module for pubsub because it doesn't trigger kubo.pubsub.subscribe onError
 
@@ -62,7 +63,7 @@ const observePubsubRequest = (req, res) => {
   }
 }
 
-const proxyPubsubProvider = (req, res) => {
+const forwardPubsubRequest = (req, res) => {
   debug(req.method, req.url, req.rawHeaders)
   const observed = observePubsubRequest(req, res)
 
@@ -137,5 +138,7 @@ const proxyPubsubProvider = (req, res) => {
   }
   req.pipe(proxyReq)
 }
+
+const proxyPubsubProvider = withPublishQueue(forwardPubsubRequest)
 
 module.exports = {proxyPubsubProvider}
