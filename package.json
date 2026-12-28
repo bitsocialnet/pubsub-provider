@@ -46,7 +46,7 @@
     "ws": "8.23.2"
   },
   "devDependencies": {
-    "@pkcprotocol/kubo-rpc-client": "7.1.0-pkc.10",
+    "@pkcprotocol/kubo-rpc-client": "7.1.0-pkc.12",
     "buffer": "6.0.3",
     "chai": "4.3.6",
     "https-proxy-agent": "5.0.1",
