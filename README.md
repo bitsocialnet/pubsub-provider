@@ -141,6 +141,8 @@ STRESS_SCENARIOS=users STRESS_USERS=20000 STRESS_PROVIDER_CPUS=2 npm run stress
 
 `npm run stress:smoke` runs 1,000 subscriptions for 2 minutes per scenario. CI runs it on every pull request. The memory criterion is skipped when less than 10 minutes of the run come after the ramp.
 
+Before deploying a new Kubo build, open **Actions → Stress smoke test → Run workflow**, select the release candidate branch and enable **Run both 30-minute release scenarios**. Check the commit SHA and both JSON reports in the `stress-full-results` artifact. Require both scenarios to pass at the default load, including zero lost messages. Leaving the option unchecked runs the usual short smoke test.
+
 The provider's own pubsub and Kubo metrics are served at `/metrics`, under `bitsocial_pubsub_provider_`:
 - `pubsub_subscriptions_active` and `pubsub_subscribe_duration_seconds`
 - `pubsub_subscriptions_ended_total` by reason
