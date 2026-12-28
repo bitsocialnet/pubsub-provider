@@ -8,6 +8,10 @@ on:
         description: Run both 30-minute release scenarios with 10,000 subscriptions
         type: boolean
         default: false
+      pace_publisher:
+        description: Diagnostic only (full runs). Spread overdue publishes after generator stalls.
+        type: boolean
+        default: false
       trace_publisher:
         description: Record queue drops and slow validation on the isolated community node
         type: boolean
@@ -17,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: stress-smoke-${{ github.ref }}-${{ inputs.full || false }}-${{ inputs.full && inputs.trace_publisher || false }}
+  group: stress-smoke-${{ github.ref }}-${{ inputs.full || false }}-${{ inputs.full && inputs.trace_publisher || false }}-${{ inputs.full && inputs.pace_publisher || false }}
   cancel-in-progress: true
 
 jobs:
@@ -50,6 +54,7 @@ jobs:
         if: inputs.full
         env:
           STRESS_TRACE_PUBLISHER: ${{ inputs.trace_publisher }}
+          STRESS_PACE_PUBLISHER: ${{ inputs.pace_publisher }}
         run: npm run stress
 
       - name: Upload reports
