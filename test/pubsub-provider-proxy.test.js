@@ -176,13 +176,15 @@ describe('publishes arriving together', () => {
   function fixture() {
     const sent = []
     const ticks = []
+    const requests = new Map()
     let time = 0
     const handle = withPublishQueue(req => sent.push(req.id), {
       now: () => time,
       schedule: (callback, delay) => ticks.push({callback, delay})
     })
     function arrive(id, route = 'pub', method = 'POST') {
-      const req = {id, method, url: '/api/v0/pubsub/' + route + '?arg=one'}
+      const req = Object.assign(new EventEmitter(), {id, method, url: '/api/v0/pubsub/' + route + '?arg=one'})
+      requests.set(id, req)
       const res = new EventEmitter()
       res.writeHead = (status, headers) => { res.status = status; res.headers = headers }
       res.end = () => { res.writableEnded = true }
@@ -195,7 +197,7 @@ describe('publishes arriving together', () => {
       time += delay + lateBy
       callback()
     }
-    return {sent, ticks, arrive, tick}
+    return {sent, ticks, requests, arrive, tick}
   }
 
   it('starts a small burst immediately and keeps FIFO order after an event loop stall', () => {
@@ -240,14 +242,65 @@ describe('publishes arriving together', () => {
     expect(clients[5].listenerCount('close')).to.equal(0)
   })
 
+  it('releases pending capacity on a request close but keeps a fully received post', () => {
+    const {sent, requests, arrive, tick} = fixture()
+    for (let i = 0; i < 260; i++) arrive(i)
+    const closed = requests.get(4)
+    closed.socket = {destroyed: true}
+    closed.emit('close')
+    const complete = requests.get(5)
+    complete.socket = {destroyed: false}
+    complete.complete = true
+    complete.emit('close')
+    expect(arrive(260).status).to.equal(undefined)
+    expect(arrive(261).status).to.equal(503)
+    tick()
+    expect(sent).to.deep.equal([0, 1, 2, 3, 5, 6, 7, 8])
+    expect(requests.get(6).listenerCount('close')).to.equal(0)
+  })
+
+  it('does not forward a queued pipelined post after its client disconnects', async () => {
+    const {connect} = require('node:net')
+    const sent = []
+    const ticks = []
+    const handle = withPublishQueue(req => sent.push(req.url), {
+      schedule: callback => ticks.push(callback)
+    })
+    let last
+    const received = new Promise(resolve => { last = resolve })
+    const listener = http.createServer((req, res) => {
+      handle(req, res)
+      if (req.url.endsWith('=4')) last(req)
+    })
+    await listen(listener)
+    const socket = connect(listener.address().port, '127.0.0.1')
+    try {
+      socket.write(Array.from({length: 5}, (_, i) =>
+        'POST /api/v0/pubsub/pub?arg=' + i + ' HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx'
+      ).join(''))
+      const req = await received
+      expect(sent).to.have.length(4)
+      const disconnected = waitFor(req.socket, 'close')
+      socket.destroy()
+      await disconnected
+      ticks.shift()()
+      expect(sent).to.have.length(4)
+    } finally {
+      socket.destroy()
+      await close(listener)
+    }
+  })
+
   it('skips disconnected clients even if the close callback has not run yet', () => {
-    const {sent, arrive, tick} = fixture()
+    const {sent, requests, arrive, tick} = fixture()
     for (let i = 0; i < 4; i++) arrive(i)
     arrive(4).destroyed = true
     arrive(5).socket = {destroyed: true}
     arrive(6)
+    requests.get(6).socket = {destroyed: true}
+    arrive(7)
     tick()
-    expect(sent).to.deep.equal([0, 1, 2, 3, 6])
+    expect(sent).to.deep.equal([0, 1, 2, 3, 7])
   })
 
   it('does not send stale requests after a long pause or keep them queued', () => {

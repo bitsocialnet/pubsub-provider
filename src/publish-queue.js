@@ -19,6 +19,11 @@ const busy = res => {
   res.end('Publish queue busy. Try again later.')
 }
 
+// A pipelined response may have no socket until the previous one finishes.
+// On some Node versions only the request is closed when the peer leaves.
+const disconnected = (req, res) =>
+  req.socket?.destroyed || req.readableAborted || res.destroyed || res.socket?.destroyed || res.writableEnded
+
 function withPublishQueue(forward, {schedule = setTimeout, now = () => performance.now()} = {}) {
   const waiting = new Set()
   let available = batchSize
@@ -34,9 +39,8 @@ function withPublishQueue(forward, {schedule = setTimeout, now = () => performan
     for (const entry of waiting) {
       if (!available) break
       const {req, res, cancel, queuedAt} = entry
-      waiting.delete(entry)
-      res.off('close', cancel)
-      if (res.destroyed || res.socket?.destroyed || res.writableEnded) continue
+      cancel()
+      if (disconnected(req, res)) continue
       if (now() - queuedAt >= maxWaitMs) {
         busy(res)
         continue
@@ -50,9 +54,18 @@ function withPublishQueue(forward, {schedule = setTimeout, now = () => performan
     if (available) return start(req, res)
     if (waiting.size >= maxWaiting) return busy(res)
     // Keep the request paused until forward() pipes it to Kubo.
-    const entry = {req, res, queuedAt: now(), cancel: () => waiting.delete(entry)}
+    const cancel = () => {
+      waiting.delete(entry)
+      req.off('close', onRequestClose)
+      res.off('close', cancel)
+    }
+    const onRequestClose = () => {
+      if (disconnected(req, res)) cancel()
+    }
+    const entry = {req, res, queuedAt: now(), cancel}
     waiting.add(entry)
-    res.once('close', entry.cancel)
+    req.once('close', onRequestClose)
+    res.once('close', cancel)
   }
 }
 
