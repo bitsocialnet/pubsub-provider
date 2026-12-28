@@ -35,6 +35,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check the proxy and bundled Kubo configuration offline
+        run: npm run test:offline
+
       - name: Run stress smoke test
         if: ${{ !inputs.full }}
         run: npm run stress:smoke

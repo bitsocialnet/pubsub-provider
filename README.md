@@ -117,7 +117,9 @@ npm install
 npm start -- [--ipfs-gateway-use-subdomains] [--shutdown-key <secret-key>]
 ```
 
-Run tests:
+Run the local proxy tests and Kubo configuration checks without a running provider or public peers with `npm run test:offline`.
+
+Run the integration tests with a running provider:
 
 ```sh
 npm test
