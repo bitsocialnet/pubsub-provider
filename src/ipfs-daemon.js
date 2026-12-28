@@ -10,7 +10,10 @@ let exitHookRegistered = false
 // healthChecks are async functions that return (or throw) a failure when the daemon must be killed,
 // they run from 'Daemon is ready' until the daemon exits
 // a daemon that isn't ready after startupTimeoutMs (e.g. hung in --migrate) is killed, so the caller can retry
-const startIpfsDaemon = ({binaryPath, args, env, healthChecks = [], healthCheckIntervalMs = 1000 * 60, startupTimeoutMs = 1000 * 60 * 5}) => new Promise((resolve, reject) => {
+const startIpfsDaemon = ({
+  binaryPath, args, env, healthChecks = {}, onExit: recordExit, onHealthCheckFailure,
+  healthCheckIntervalMs = 60_000, startupTimeoutMs = 300_000, shutdownTimeoutMs = 30_000
+}) => new Promise((resolve, reject) => {
   // kill the daemons when node exits, registered once instead of once per start attempt
   if (!exitHookRegistered) {
     exitHookRegistered = true
@@ -25,11 +28,17 @@ const startIpfsDaemon = ({binaryPath, args, env, healthChecks = [], healthCheckI
   const ipfsProcess = spawn(binaryPath, args, {env: {...process.env, ...env}})
   ipfsProcesses.add(ipfsProcess)
   console.log(`ipfs daemon process started with pid ${ipfsProcess.pid}`)
-  let lastError, healthCheckInterval, startupTimeout, exited = false
+  let lastError, healthCheckInterval, startupTimeout, forceKillTimer
+  let exited = false
+  let ready = false
+  let tail = ''
   const onExit = (error) => {
+    if (exited) return
     exited = true
     ipfsProcesses.delete(ipfsProcess)
-    clearInterval(startupTimeout)
+    clearTimeout(forceKillTimer)
+    recordExit?.()
+    clearTimeout(startupTimeout)
     clearInterval(healthCheckInterval)
     reject(error)
   }
@@ -37,12 +46,15 @@ const startIpfsDaemon = ({binaryPath, args, env, healthChecks = [], healthCheckI
     lastError = data.toString()
     console.error(data.toString())
   })
-  ipfsProcess.stdin.on('data', debugIpfs)
   ipfsProcess.stdout.on('data', (data) => {
     data = data.toString()
     debugIpfs(data)
-    if (data.includes('Daemon is ready')) {
-      clearInterval(startupTimeout)
+    if (ready || exited || forceKillTimer) return
+    const output = tail + data
+    tail = output.slice(-'Daemon is ready'.length)
+    if (output.includes('Daemon is ready')) {
+      ready = true
+      clearTimeout(startupTimeout)
       startHealthChecks()
       resolve(ipfsProcess)
     }
@@ -58,34 +70,37 @@ const startIpfsDaemon = ({binaryPath, args, env, healthChecks = [], healthCheckI
     console.error(`ipfs process with pid ${ipfsProcess.pid} exited`)
     onExit(Error(lastError))
   })
+  // The checks belong to just this child. Once shutdown starts, use
+  // a bounded grace period, even when Kubo no longer answers SIGTERM.
   const tryKill = () => {
-    try {
-      ipfsProcess.kill()
-    } catch (e) {
-      console.log(e)
-    }
+    if (exited || forceKillTimer) return
+    clearInterval(healthCheckInterval)
+    ipfsProcess.kill('SIGTERM')
+    forceKillTimer = setTimeout(() => {
+      if (!exited) ipfsProcess.kill('SIGKILL')
+    }, shutdownTimeoutMs)
   }
 
-  // health checks only start once the daemon is ready, kill a daemon that never gets there,
-  // repeated until it exits because kubo only forces its shutdown on the second signal
-  startupTimeout = setInterval(() => {
+  startupTimeout = setTimeout(() => {
     console.log(`ipfs daemon not ready after ${startupTimeoutMs}ms, killing ipfs...`)
     tryKill()
   }, startupTimeoutMs)
 
-  // healthchecks on gateway and kubo rpc, sometimes stops working and needs restart, dont know why
   const startHealthChecks = () => {
-    if (healthCheckInterval || exited) {
-      return
-    }
+    if (healthCheckInterval || exited || !Object.keys(healthChecks).length) return
+    const pending = new Set()
     healthCheckInterval = setInterval(() => {
-      for (const healthCheck of healthChecks) {
-        // a health check that throws failed, an unhandled rejection would exit the whole process
-        healthCheck().catch((e) => `ipfs health check threw '${e?.message || e}', killing ipfs...`).then((failure) => {
-          if (failure && !exited) {
-            console.log(failure)
-            tryKill()
-          }
+      for (const [name, healthCheck] of Object.entries(healthChecks)) {
+        if (pending.has(name)) continue
+        pending.add(name)
+        Promise.resolve().then(healthCheck).catch(error =>
+          `ipfs ${name} health check failed: ${error?.message || error}`
+        ).then(failure => {
+          pending.delete(name)
+          if (!failure || exited) return
+          console.log(failure)
+          onHealthCheckFailure?.(name, !forceKillTimer)
+          tryKill()
         })
       }
     }, healthCheckIntervalMs)

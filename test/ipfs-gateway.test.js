@@ -92,7 +92,7 @@ describe('ipfs gateway', () => {
       }
       if (kuboFiles[arg]) {
         res.writeHead(200, {'content-type': 'text/plain'})
-        res.end(kuboFiles[arg])
+        res.end(Buffer.from(kuboFiles[arg]).subarray(0, Number(url.searchParams.get('length'))))
         return
       }
       res.writeHead(500, {'content-type': 'application/json'})
@@ -110,6 +110,7 @@ describe('ipfs gateway', () => {
       IPFS_GATEWAY_URL: `http://127.0.0.1:${kuboGateway.address().port}`
     }, '../src/ipfs-gateway')
     const proxy = httpProxy.createProxyServer({})
+    ipfsGateway.rewriteIpfsGatewaySubdomainsHost(proxy)
     proxy.on('error', (e, req, res) => {
       res.statusCode = 502
       res.end(`502 Bad Gateway: ${e.message}`)
@@ -130,8 +131,8 @@ describe('ipfs gateway', () => {
     await close(kuboApi)
   })
 
-  const get = (path, host = 'localhost') => new Promise((resolve, reject) => {
-    const req = http.request({method: 'GET', hostname: '127.0.0.1', port: server.address().port, path, headers: {host}}, (res) => {
+  const get = (path, host = 'localhost', accept = '*/*') => new Promise((resolve, reject) => {
+    const req = http.request({method: 'GET', hostname: '127.0.0.1', port: server.address().port, path, headers: {host, accept}}, (res) => {
       let body = ''
       res.on('data', (chunk) => {body += chunk})
       res.on('end', () => resolve({status: res.statusCode, body}))
@@ -202,6 +203,62 @@ describe('ipfs gateway', () => {
     const res = await get(`/ipns/${ipnsNotIpfsName}/update`)
     expect(res.status).to.equal(502)
     expect(gatewayRequests).to.deep.equal([])
+  })
+
+  it('does not forward a different response format than the verified JSON', async () => {
+    for (const [suffix, accept] of [
+      ['?format=raw', '*/*'],
+      ['?download=true&format=ipns-record', '*/*'],
+      ['', 'application/json, application/vnd.ipld.car; version=1'],
+      ['', 'application/vnd.ipfs.ipns-record']
+    ]) {
+      const result = await get(`/ipfs/${fileCid}${suffix}`, 'localhost', accept)
+      expect(result.status).to.equal(406)
+    }
+    expect(gatewayRequests).to.deep.equal([])
+    expect(catArgs).to.deep.equal([])
+  })
+
+  it('serves the checked IPNS target and checks subpaths separately', async () => {
+    ipnsRecords[ipnsDirName] = `/ipfs/${fileCid}`
+    try {
+      expect((await get(`/ipns/${ipnsDirName}`)).status).to.equal(200)
+      expect(gatewayRequests).to.deep.equal([`localhost /ipfs/${fileCid}`])
+      gatewayRequests.length = 0
+      expect((await get(`/ipns/${ipnsDirName}/missing`)).status).not.to.equal(200)
+      expect(gatewayRequests).to.deep.equal([])
+    } finally {
+      ipnsRecords[ipnsDirName] = `/ipfs/${ipnsDirCid}`
+    }
+  })
+
+  it('accepts a complete 32 MiB page and rejects a larger object even with a valid JSON prefix', async function () {
+    this.timeout(15000)
+    const limit = 32 * 1024 * 1024
+    const saved = kuboFiles[fileCid]
+    try {
+      const page = JSON.stringify({comments: []})
+      kuboFiles[fileCid] = page.padEnd(limit)
+      expect((await get(`/ipfs/${fileCid}`)).status).to.equal(200)
+      gatewayRequests.length = 0
+      kuboFiles[fileCid] += ' '
+      expect((await get(`/ipfs/${fileCid}`)).status).to.equal(413)
+      expect(gatewayRequests).to.deep.equal([])
+    } finally {
+      kuboFiles[fileCid] = saved
+    }
+  })
+
+  it('accepts a full community list beyond 1 MiB and counts the limit in bytes', async () => {
+    const saved = kuboFiles[fileCid]
+    try {
+      kuboFiles[fileCid] = JSON.stringify({signature: {}, communities: ['é'.repeat(540000)]})
+      expect((await get(`/ipfs/${fileCid}`)).status).to.equal(200)
+      kuboFiles[fileCid] = JSON.stringify({comments: [], text: 'é'.repeat(17 * 1024 * 1024)})
+      expect((await get(`/ipfs/${fileCid}`)).status).to.equal(413)
+    } finally {
+      kuboFiles[fileCid] = saved
+    }
   })
 
   it('responds 504 when the content check times out', async () => {

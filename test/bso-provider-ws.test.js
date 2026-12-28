@@ -3,29 +3,12 @@ const {once} = require('events')
 const WebSocket = require('ws')
 const {expect} = require('chai')
 
-// allowed by ens-provider allowedMethods and allowedAddresses
-const universalResolver = '0xc0497e381f536be9ce14b0dd3817cbcae57d2f62'
-
-// ens-provider.js starts an http server on a fixed port when required, stub the parts ens-provider-ws uses
-const ensProviderPath = require.resolve('../src/ens-provider')
-const ensProviderModule = require.cache[ensProviderPath]
-require.cache[ensProviderPath] = ensProviderModule || {
-  id: ensProviderPath,
-  filename: ensProviderPath,
-  loaded: true,
-  exports: {
-    allowedMethods: new Set(['eth_chainId', 'eth_call', 'net_version']),
-    allowedAddresses: new Set([undefined, universalResolver]),
-    bitsocialErrorMessage: {jsonrpc: '2.0', error: {code: 429, message: 'Forbidden Bitsocial Content Only, Method Or Address Not Allowed'}}
-  }
-}
-const {_private: {startWebSockerServer}} = require('../src/ens-provider-ws')
-if (!ensProviderModule) {
-  delete require.cache[ensProviderPath]
-}
-let nextData = 0
-// unique params so responses are never served from the module level cache
-const ethCall = (id) => ({jsonrpc: '2.0', id, method: 'eth_call', params: [{to: universalResolver, data: `0x${(nextData++).toString(16).padStart(2, '0')}`}, 'latest']})
+const {startBsoProviderWs} = require('../src/bso-provider-ws')
+const registry = '0x85085e9074542F7608D6B54F1151448f0f54b011'
+// Use different requests so another case's cache entry cannot satisfy the call.
+const ethCall = (id) => ({
+  jsonrpc: '2.0', id, method: 'eth_call', params: [{to: registry, data: '0x59d1d43c' + id.toString(16).padStart(64, '0')}, 'latest']
+})
 
 const nextMessage = (socket) => new Promise((resolve) => {
   socket.once('message', (message) => resolve(JSON.parse(message.toString())))
@@ -37,7 +20,7 @@ const waitForChainProviderSocketState = async (proxy, state) => {
   }
 }
 
-describe('ens provider websocket', () => {
+describe('.bso provider websocket lifecycle', () => {
   let chainProvider, proxy, client, onChainProviderConnection
 
   const startChainProvider = async () => {
@@ -48,9 +31,9 @@ describe('ens provider websocket', () => {
   }
 
   const startProxy = async (chainProviderUrl) => {
-    proxy = startWebSockerServer({chainProviderUrl, port: 0})
-    await once(proxy.server, 'listening')
-    client = new WebSocket(`ws://127.0.0.1:${proxy.server.address().port}`)
+    proxy = startBsoProviderWs(chainProviderUrl, 0)
+    await once(proxy, 'listening')
+    client = new WebSocket(`ws://127.0.0.1:${proxy.address().port}`)
     await once(client, 'open')
   }
 

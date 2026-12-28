@@ -10,39 +10,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
+# npm ci installs Kubo too: @pkcprotocol/kubo downloads pkcprotocol's build for this platform and checks its sha512.
+# path() downloads it if the install script did not run, and the version check fails the build without a working binary
 RUN npm ci --omit=dev \
+  && node -e "require('@pkcprotocol/kubo').path()" \
+  && "$(node -p "require('@pkcprotocol/kubo').path()")" version \
   && npm cache clean --force
-
-FROM node:24-bookworm-slim AS kubo
-
-ARG KUBO_VERSION=0.34.1
-ARG TARGETARCH
-
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl tar \
-  && rm -rf /var/lib/apt/lists/* \
-  && set -eux; \
-    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-      amd64) kubo_arch=amd64 ;; \
-      arm64) kubo_arch=arm64 ;; \
-      arm|arm/v7) kubo_arch=arm ;; \
-      386|i386) kubo_arch=386 ;; \
-      *) echo "unsupported Kubo architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
-    esac; \
-    kubo_file="kubo_v${KUBO_VERSION}_linux-${kubo_arch}.tar.gz"; \
-    for kubo_base_url in \
-      "https://dist.ipfs.tech/kubo" \
-      "https://dist.ipfs.io/kubo" \
-      "https://github.com/ipfs/kubo/releases/download"; do \
-      kubo_url="${kubo_base_url}/v${KUBO_VERSION}/${kubo_file}"; \
-      echo "Downloading ${kubo_url}"; \
-      if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 "${kubo_url}" -o /tmp/kubo.tar.gz; then \
-        break; \
-      fi; \
-    done; \
-    test -s /tmp/kubo.tar.gz; \
-    tar -xzf /tmp/kubo.tar.gz -C /tmp; \
-    chmod 755 /tmp/kubo/ipfs
 
 FROM node:24-bookworm-slim AS runtime
 
@@ -67,7 +40,8 @@ RUN apt-get update \
 
 COPY --chown=node:node --from=deps /app/node_modules ./node_modules
 COPY --chown=node:node . .
-COPY --chown=node:node --chmod=755 --from=kubo /tmp/kubo/ipfs ./bin/ipfs
+# bin/ipfs for 'docker exec <container> /app/bin/ipfs ...'
+RUN ln -s ../node_modules/@pkcprotocol/kubo/kubo/ipfs ./bin/ipfs
 
 VOLUME ["/data"]
 USER node

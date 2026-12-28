@@ -5,32 +5,37 @@ const fetch = globalThis.fetch
 // cli args
 const ipfsGatewayUseSubdomains = process.env.IPFS_GATEWAY_USE_SUBDOMAINS === 'true' || process.argv.includes('--ipfs-gateway-use-subdomains')
 
-const maxSize = 1048576
-
+const {CID} = require('multiformats/cid')
+const QuickLRU = require('quick-lru').default
+const maxSize = 32 * 1024 * 1024
 const bitsocialErrorMessage = 'this ipfs gateway only serves Bitsocial content'
-const timeoutStatus = 504
-const timeoutStatusText = 'Gateway Timeout'
-
 const ipfsApiUrl = config.ipfsApiBaseUrl
 const ipfsGatewayUrl = config.ipfsGatewayOrigin
-
-const ipnsCacheSeconds = 60 * 60 // 1h
-const ipnsRevalidateSeconds = 60 // 1min
+const redirectOnly = Symbol('gateway redirect')
+const mutableRequest = Symbol('mutable request')
+// Refresh only on demand. A name is never a blanket validation for its children.
+const validatedRoots = new QuickLRU({maxSize: 5000, maxAge: 60_000})
 
 const rewriteIpfsGatewaySubdomainsHost = (proxy) => {
-  // must selfHandleResponse: true even on non subdomain gateway, content-type error without it, not sure why, curl says "* Excess found in a read: excess"
-  if (!ipfsGatewayUseSubdomains) {
-    return
-  }
   proxy.on('proxyRes', (proxyRes, req, res) => {
+    if (req[mutableRequest]) {
+      // The gateway sees an immutable path, but the client requested a name.
+      proxyRes.headers['cache-control'] = 'no-cache'
+      delete proxyRes.headers.expires
+    }
+    if (!ipfsGatewayUseSubdomains) return
     proxyRes.headers['access-control-allow-origin'] = '*' // fix error 'has been blocked by CORS policy'
     proxyRes.headers['access-control-allow-headers'] = '*' // if-none-match won't work without it
 
-    // request is not a subdomain redirect, ignore it
-    // NOTE: method GET and OPTIONS both need to redirect
-    if (!proxyRes.headers.location || (!req.url.startsWith('/ipfs') && !req.url.startsWith('/ipns'))) {
+    if (!req[redirectOnly]) {
       res.writeHead(proxyRes.statusCode, proxyRes.headers)
       proxyRes.pipe(res)
+      return
+    }
+
+    if (proxyRes.statusCode < 300 || proxyRes.statusCode >= 400 || !proxyRes.headers.location) {
+      proxyRes.resume()
+      res.writeHead(502).end('Expected a subdomain redirect')
       return
     }
 
@@ -78,182 +83,128 @@ const proxyIpfsGateway = async (proxy, req, res) => {
     return
   }
 
-  // host must match kubo Gateway.PublicGateways config
-  const rewriteHeaders = {
-    host: 'localhost',
-    'access-control-allow-origin': '*', // fix error 'has been blocked by CORS policy'
-    'access-control-allow-headers': '*' // if-none-match won't work without it
+  // Only serve the same UnixFS representation the content check reads.
+  const queryAt = req.url.indexOf('?')
+  const query = queryAt < 0 ? '' : req.url.slice(queryAt)
+  const pathname = queryAt < 0 ? req.url : req.url.slice(0, queryAt)
+  const accept = req.headers.accept || ''
+  if (new URLSearchParams(query).has('format') || /application\/(?:vnd\.(?:ipld|ipfs)\.|x-tar)/i.test(accept)) {
+    res.writeHead(406, {'access-control-allow-origin': '*'})
+    res.end('Only the original Bitsocial JSON representation is available')
+    return
   }
 
   const subdomains = req.headers.host?.split('.') || []
-  // if is subdomain redirect, redirect right away
-  if (ipfsGatewayUseSubdomains && (subdomains[1] !== 'ipfs' && subdomains[1] !== 'ipns' && req.method === 'GET')) {
-    proxy.web(req, res, {
-      target: ipfsGatewayUrl, 
-      headers: rewriteHeaders, // rewrite host header to match kubo Gateway.PublicGateways config
-      selfHandleResponse: true // needed to rewrite response body and headers redirect location with original hostname
-    })
+  const isSubdomain = subdomains[1] === 'ipfs' || subdomains[1] === 'ipns'
+  const [, protocol, root, ...rest] = pathname.split('/')
+  const namespace = isSubdomain ? subdomains[1] : protocol
+  const name = isSubdomain ? subdomains[0] : root
+  if (!name || !['ipfs', 'ipns'].includes(namespace) || !/^[a-z0-9._-]+$/i.test(name)) {
+    res.writeHead(400).end('Invalid gateway path')
+    return
+  }
+  const headers = {host: 'localhost', accept: '*/*'}
+  if (ipfsGatewayUseSubdomains && !isSubdomain) {
+    // Only the redirect is allowed here. The redirected request is validated below.
+    req[redirectOnly] = true
+    proxy.web(req, res, {target: ipfsGatewayUrl, headers, selfHandleResponse: true})
     return
   }
 
-  // validate the path that gets proxied, without the query string, the gateway also serves files inside directories
-  const pathname = req.url.split('?')[0]
-  let cid, ipnsName, subPath
-  if (subdomains[1] === 'ipfs' || subdomains[1] === 'ipns') {
-    if (subdomains[1] === 'ipns') {
-      ipnsName = subdomains[0]
-    }
-    else {
-      cid = subdomains[0]
-    }
-    subPath = pathname
-    // host must match kubo Gateway.PublicGateways config
-    rewriteHeaders.host = `${subdomains[0]}.${subdomains[1]}.localhost`
-  }
-  else {
-    const params = pathname.split('/')
-    if (params[1] === 'ipns') {
-      ipnsName = params[2]
-    }
-    else {
-      cid = params[2]
-    }
-    subPath = params.slice(3).join('/')
-  }
-  subPath = subPath.replace(/^\/+|\/+$/g, '')
-
-  if (ipnsName && ipnsCachingAndRevalidatingUntil[ipnsName] && !ipnsInvalid[ipnsName]) {
-    debugGateway(req.method, req.headers.host, req.url, 'cached, skipping validation')
-    proxy.web(req, res, {
-      target: ipfsGatewayUrl, 
-      headers: rewriteHeaders, // rewrite host header to match kubo Gateway.PublicGateways config
-      selfHandleResponse: ipfsGatewayUseSubdomains // content-type error without selfHandleResponse: true with ipfsGatewayUseSubdomains, not sure why, curl says "* Excess found in a read: excess"
-    })
-    return
-  }
-
-  let fetched, text, error, json
+  let subPath
   try {
-    const rootPath = ipnsName ? await resolveIpnsPath(ipnsName) : cid
-    const ipfsPath = subPath ? `${rootPath}/${decodeURIComponent(subPath)}` : rootPath
-    fetched = await fetchTextWithTimeout(`${ipfsApiUrl}/cat?arg=${encodeURIComponent(ipfsPath)}&length=${maxSize}`, {method: 'POST'})
-    text = fetched.text
-    json = JSON.parse(text)
-  }
-  catch (e) {
-    error = e
-  }
-
-  debugGateway(req.method, req.headers.host, req.url, fetched?.status, fetched?.statusText, error?.message || '')
-
-  // request timed out
-  if (error?.message === 'request timed out') {
-    res.statusCode = timeoutStatus
-    res.statusText = timeoutStatusText
-    res.end()
+    const encoded = (isSubdomain ? pathname : rest.join('/')).replace(/^\/+|\/+$/g, '')
+    subPath = decodeURIComponent(encoded)
+    if (subPath.split('/').some(part => part === '.' || part === '..')) throw Error('Invalid segment')
+  } catch {
+    res.writeHead(400).end('Invalid gateway path')
     return
   }
 
-  // check failed (e.g. ipns not resolved, path not found, directory), never proxy content that wasn't validated
-  if (!(fetched?.status < 300)) {
-    res.statusCode = fetched?.status >= 400 ? fetched.status : 502
-    res.end(`${bitsocialErrorMessage}: ${json?.Message || error?.message || fetched?.statusText}`)
-    return
-  }
-
-  // status was succeeded, but doesn't have json.signature, so is not Bitsocial content
-  if (!isBitsocialJson(json)) {
-    res.statusCode = 403
-    res.end(bitsocialErrorMessage)
-    return
-  }
-
-  // cache ipns and revalidate every revalidateSeconds
-  // only when the name's root was validated, the cache skips validation for every path of the name
-  // and its revalidation only checks the root
-  if (ipnsName && !subPath && fetched?.status === 200) {
-    startCachingAndRevalidatingIpns(ipnsName)
-  }
-
-  // NOTE: rewriteHeaders won't overwrite already existing headers like access-control-allow-headers
-  // must be added to kubo config or use selfHandleResponse: true
-  proxy.web(req, res, {
-    target: ipfsGatewayUrl, 
-    headers: rewriteHeaders, // rewrite host header to match kubo Gateway.PublicGateways config
-    selfHandleResponse: ipfsGatewayUseSubdomains // content-type error without selfHandleResponse: true with ipfsGatewayUseSubdomains, not sure why, curl says "* Excess found in a read: excess"
-  })
-}
-
-const ipnsInvalid = {}
-const ipnsCachingAndRevalidatingUntil = {}
-const startCachingAndRevalidatingIpns = async (ipnsName) => {
-  const started = !!ipnsCachingAndRevalidatingUntil[ipnsName]
-  ipnsCachingAndRevalidatingUntil[ipnsName] = Date.now() + (ipnsCacheSeconds * 1000) // reset cache expiry every time function is called
-  if (started) {
-    return
-  }
-
-  while (ipnsCachingAndRevalidatingUntil[ipnsName] > Date.now()) {
+  const ipnsName = namespace === 'ipns' ? name : undefined
+  const cached = ipnsName && !subPath ? validatedRoots.get(ipnsName) : undefined
+  let ipfsPath = cached
+  if (!ipfsPath) {
     try {
-      const ipfsPath = await resolveIpnsPath(ipnsName)
-      const cidFetched = await fetchTextWithTimeout(`${ipfsApiUrl}/cat?arg=${encodeURIComponent(ipfsPath)}&length=${maxSize}`, {method: 'POST'})
-      const json = JSON.parse(cidFetched.text)
-      if (!isBitsocialJson(json)) {
-        throw Error('not Bitsocial json')
+      const rootPath = ipnsName ? await resolveIpnsPath(ipnsName) : name
+      ipfsPath = subPath ? `${rootPath}/${subPath}` : rootPath
+      // Ask for one extra byte. A complete valid JSON prefix must not make
+      // a larger object eligible for delivery.
+      const fetched = await fetchTextWithTimeout(
+        `${ipfsApiUrl}/cat?arg=${encodeURIComponent(ipfsPath)}&length=${maxSize + 1}`,
+        {method: 'POST'}, maxSize
+      )
+      if (fetched.status < 200 || fetched.status >= 300) {
+        res.writeHead(fetched.status >= 400 ? fetched.status : 502).end(bitsocialErrorMessage)
+        return
       }
-      delete ipnsInvalid[ipnsName]
+      let json
+      try { json = JSON.parse(fetched.text) } catch {}
+      if (!isBitsocialJson(json)) {
+        res.writeHead(403).end(bitsocialErrorMessage)
+        return
+      }
+      if (ipnsName && !subPath) validatedRoots.set(ipnsName, ipfsPath)
+    } catch (error) {
+      debugGateway('Kubo content check failed', error.message)
+      const status = error.code === 'TOO_LARGE' ? 413 : error.name === 'AbortError' ? 504 : 502
+      res.writeHead(status).end()
+      return
     }
-    catch (e) {
-      ipnsInvalid[ipnsName] = true
-      debugGateway('failed revalidating ipns', ipnsName, e)
-    }
-    await new Promise((resolve) => setTimeout(resolve, ipnsRevalidateSeconds * 1000))
   }
-  delete ipnsCachingAndRevalidatingUntil[ipnsName]
+
+  // Pin an IPNS lookup to the verified immutable path. Resolving the name
+  // again in the gateway could serve a newer, unchecked record.
+  if (ipnsName) req[mutableRequest] = true
+  const [cid, ...parts] = ipfsPath.split('/')
+  const suffix = parts.map(encodeURIComponent).join('/')
+  if (isSubdomain) {
+    let hostCid
+    try { hostCid = CID.parse(cid).toV1().toString() } catch {
+      res.writeHead(502).end('Invalid IPFS target')
+      return
+    }
+    headers.host = `${hostCid}.ipfs.localhost`
+    req.url = '/' + suffix + query
+  } else {
+    req.url = '/ipfs/' + cid + (suffix ? '/' + suffix : '') + query
+  }
+  proxy.web(req, res, {target: ipfsGatewayUrl, headers, selfHandleResponse: ipfsGatewayUseSubdomains})
 }
 
-// resolve an ipns name to the ipfs path its record points to, '<cid>' or '<cid>/path/inside/cid',
-// the gateway serves that whole path (plus the requested sub path), so validate the whole path
-const resolveIpnsPath = async (ipnsName) => {
-  const {text} = await fetchTextWithTimeout(`${ipfsApiUrl}/name/resolve?arg=${ipnsName}&nocache=true`, {method: 'POST'})
-  let path
-  try {
-    path = JSON.parse(text).Path
-  }
-  catch (e) {}
-  if (typeof path !== 'string' || !path.startsWith('/ipfs/')) {
-    throw Error('failed resolving ipns name')
-  }
+// Check the whole resolved target, including any path embedded in the IPNS record.
+const resolveIpnsPath = async name => {
+  const {status, text} = await fetchTextWithTimeout(
+    `${ipfsApiUrl}/name/resolve?arg=${encodeURIComponent(name)}&nocache=true`,
+    {method: 'POST'}, 1024 * 1024
+  )
+  if (status !== 200) throw Error('IPNS resolution failed')
+  const path = JSON.parse(text).Path
+  if (typeof path !== 'string' || !/^\/ipfs\/[a-z0-9]+(?:\/|$)/i.test(path) ||
+      path.split('/').some(part => part === '.' || part === '..')) throw Error('Invalid IPNS target')
   return path.slice('/ipfs/'.length).replace(/\/+$/, '')
 }
 
-// Bitsocial community JSON either has signature, comments, or allPostCount.
-const isBitsocialJson = (json) => json?.signature || json?.comments || json?.allPostCount
+const isBitsocialJson = json => json?.signature || json?.comments || typeof json?.allPostCount === 'number'
 
 let maxTime = 180_000
-// the timeout also covers reading the body, kubo can send the headers and then stall (e.g. a missing block)
-const fetchTextWithTimeout = async (url, options) => {
-  const AbortController = globalThis.AbortController || await import('abort-controller')
-
+// Bound the response even if a Kubo endpoint disregards the requested length.
+// The deadline covers the body too, including a stalled later block.
+const fetchTextWithTimeout = async (url, options, maxBytes) => {
   const controller = new AbortController()
-  const timeout = setTimeout(() => {
-    controller.abort()
-  }, maxTime)
-
-  options = {signal: controller.signal, ...options}
-
+  const timer = setTimeout(() => controller.abort(), maxTime)
   try {
-    const response = await fetch(url, options)
-    const text = await response.text()
-    return {status: response.status, statusText: response.statusText, text}
-  } catch (e) {
-    // native fetch rejects with an AbortError when the timeout aborts it
-    if (e.name === 'AbortError') {
-      throw Error('request timed out')
+    const response = await fetch(url, {signal: controller.signal, ...options})
+    const chunks = []
+    let size = 0
+    for await (const chunk of response.body || []) {
+      size += chunk.length
+      if (size > maxBytes) throw Object.assign(Error('Record exceeds the byte limit'), {code: 'TOO_LARGE'})
+      chunks.push(chunk)
     }
-    throw (e)
+    return {status: response.status, text: Buffer.concat(chunks, size).toString('utf8')}
   } finally {
-    clearTimeout(timeout)
+    clearTimeout(timer)
   }
 }
 

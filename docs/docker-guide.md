@@ -17,7 +17,7 @@ Build locally only when you are developing the provider itself:
 docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
 ```
 
-The Docker build downloads Kubo once and stores it in the image so container restarts do not depend on `dist.ipfs.*` DNS.
+The Docker build installs Kubo ([pkcprotocol's build](https://github.com/pkcprotocol/kubo), through the npm package `@pkcprotocol/kubo`) and stores it in the image, so container restarts do not download anything.
 
 The Compose setup publishes:
 
@@ -40,7 +40,7 @@ Keep the swarm port different from any local `bitsocial-seeder` daemon, which no
 
 ## Startup Download Issues
 
-If you see `downloading ipfs...` or `getaddrinfo EAI_AGAIN dist.ipfs.io`, the container is almost certainly still running an old local image or an old checkout. Force a recreate from the pinned published image:
+If you see `downloading ipfs...`, `getaddrinfo EAI_AGAIN dist.ipfs.io`, or `ipfs version` prints a Kubo older than 0.43.2 (it prints `ipfs version 0.43.2` without the `-pkc.N` suffix; the `@pkcprotocol/kubo` package version below shows the fork release), the container is almost certainly still running an old local image or an old checkout. Force a recreate from the pinned published image:
 
 ```sh
 git pull
@@ -54,14 +54,11 @@ Check what is actually running:
 ```sh
 docker inspect pubsub-provider --format 'image={{.Image}} restarts={{.RestartCount}}'
 docker exec pubsub-provider /app/bin/ipfs version
+docker exec pubsub-provider node -p "require('@pkcprotocol/kubo/package.json').version"
 curl http://127.0.0.1/commit-hash
 ```
 
-For source/local builds, the downloader retries `dist.ipfs.tech`, `dist.ipfs.io`, and GitHub release assets. You can override those mirrors:
-
-```sh
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_URLS=https://dist.ipfs.tech/kubo,https://github.com/ipfs/kubo/releases/download docker compose up --build -d
-```
+Source/local builds download Kubo from the [pkcprotocol/kubo GitHub releases](https://github.com/pkcprotocol/kubo/releases) during `npm ci`. That needs access to github.com, and the download is checked against its sha512.
 
 ## Logs
 

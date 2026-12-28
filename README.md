@@ -7,9 +7,9 @@ Modern Bitsocial apps such as 5chan use pure p2p in the browser by default. This
 ## What It Runs
 
 - a public HTTP proxy for pubsub, gateway, name-provider, and delegated routing routes
-- a bundled Kubo node with pubsub enabled
+- a bundled Kubo node with pubsub enabled: [pkcprotocol's build of Kubo](https://github.com/pkcprotocol/kubo), the same one pkc-js uses, which also serves its RPC API over HTTP/2 (h2c)
 - a delegated HTTP routing provider at `/routing/v1/providers`
-- optional ENS/SNS proxy helpers when chain RPC environment variables are configured
+- optional RPC proxies for the [BSIP-13 `.bso` registry](https://bsips.bitsocial.net/bsip-13) on Ethereum and for SNS on Solana
 
 It includes the delegated HTTP routing compatibility endpoint that old provider clients used for provider lookup/provide requests. You can still run a dedicated tracker separately if you want that role split out.
 
@@ -74,13 +74,11 @@ ETH_PROVIDER_URL_WS=
 SOL_PROVIDER_URL=
 ```
 
-Source/local runs download Kubo automatically when `bin/ipfs` is missing. If your host has unreliable DNS or blocks the default download domains, you can provide comma-separated full URLs or base URLs:
+Set `ETH_PROVIDER_URL` for HTTP or `ETH_PROVIDER_URL_WS` for WebSocket access to an Ethereum mainnet RPC. The proxy accepts direct `.bso` registry calls and Multicall3 `aggregate3` batches that target only that registry.
 
-```sh
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_URLS=https://dist.ipfs.tech/kubo,https://github.com/ipfs/kubo/releases/download
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_ATTEMPTS=5
-PUBSUB_PROVIDER_KUBO_DOWNLOAD_TIMEOUT_MS=600000
-```
+Kubo comes from the npm package [`@pkcprotocol/kubo`](https://www.npmjs.com/package/@pkcprotocol/kubo), pinned in `package.json`. `npm install` downloads the binary for your platform from the [pkcprotocol/kubo releases](https://github.com/pkcprotocol/kubo/releases) and checks its sha512. If that didn't happen, it's downloaded on first start. Builds exist for linux amd64, arm64 and riscv64, macOS, FreeBSD, OpenBSD and Windows; there are none for 32-bit ARM or x86. To use a Kubo binary of your own, set `KUBO_BINARY=/path/to/ipfs`.
+
+An existing Kubo repo is kept when the Kubo version changes: Kubo runs with `--migrate`, which upgrades the repo in place.
 
 If you also run `bitsocial-seeder`, keep this provider on swarm port `4002` or another non-`4001` port.
 
@@ -100,10 +98,11 @@ Verify the fixed image is running:
 ```sh
 docker inspect pubsub-provider --format 'image={{.Image}} restarts={{.RestartCount}}'
 docker exec pubsub-provider /app/bin/ipfs version
+docker exec pubsub-provider node -p "require('@pkcprotocol/kubo/package.json').version"
 curl http://127.0.0.1/commit-hash
 ```
 
-The logs should not contain `downloading ipfs`. If they do, the container is still running an old local image or an old checkout.
+`ipfs version` prints the upstream Kubo version without the fork's suffix (`ipfs version 0.43.2`); the `node -p` line prints the `@pkcprotocol/kubo` release, which should match the one pinned in `package.json` (`0.43.2-pkc.N`). If either is older, the container is still running an old local image or an old checkout.
 
 ## Local Development
 
@@ -119,6 +118,34 @@ Run tests:
 ```sh
 npm test
 ```
+
+## Stress Test
+
+`npm run stress` builds the image and load-tests it in Docker, isolated from the public network. It starts two Kubo nodes on a private Docker network with no bootstrap peers: the provider under test, capped at 4 CPUs and 8 GB like a production host, and a "community" Kubo that publishes. It runs two scenarios, each on a fresh stack:
+
+- `users`: 10,000 separate HTTP/1.1 connections, each subscribed to one of 500 topics. A few hot topics get hundreds of subscribers (Zipf distribution).
+- `clients`: 10 clients of `@pkcprotocol/kubo-rpc-client`, as pkc-js uses it, each subscribed to the same 1,000 topics.
+
+Each scenario runs for 30 minutes. Every topic gets a 1 KB message every 5 seconds, and 5% of the subscriptions leave and come back every minute. A scenario passes when:
+- every subscribe resolves, p99 under 5 s
+- no message is lost
+- delivery p99 is under 1 s
+- Kubo never restarts
+- provider memory (proxy + Kubo) grows less than 10% over the last 20 minutes
+
+Reports (JSON, with metrics sampled every 10 s) and provider logs go to `test/stress/results/`. Change the load with the `STRESS_*` variables in `test/stress/loadgen.js` and `test/stress/run.sh`, for example:
+
+```sh
+STRESS_SCENARIOS=users STRESS_USERS=20000 STRESS_PROVIDER_CPUS=2 npm run stress
+```
+
+`npm run stress:smoke` runs 1,000 subscriptions for 2 minutes per scenario. CI runs it on every pull request. The memory criterion is skipped when less than 10 minutes of the run come after the ramp.
+
+The provider's own pubsub and Kubo metrics are served at `/metrics`, under `bitsocial_pubsub_provider_`:
+- `pubsub_subscriptions_active` and `pubsub_subscribe_duration_seconds`
+- `pubsub_subscriptions_ended_total` by reason
+- `kubo_requests_open`: requests from the proxy to Kubo that are still open
+- `kubo_healthcheck_failures_total`, `kubo_healthcheck_kills_total` and `kubo_exits_total`
 
 ## Cloudflare Note
 

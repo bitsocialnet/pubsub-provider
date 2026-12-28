@@ -3,14 +3,68 @@ const https = require('https')
 const {URL} = require('url')
 const config = require('./config')
 const debug = require('debug')(`${config.debugNamespace}:pubsub-provider`)
+const metrics = require('./prometheus')
 
 // NOTE: don't use http-proxy module for pubsub because it doesn't trigger kubo.pubsub.subscribe onError
 
 const proxyTarget = new URL(config.ipfsApiOrigin)
 const {request: httpRequest} = proxyTarget.protocol === 'https:' ? https : http
 
+// measures a proxied pubsub request without changing how it is proxied
+const observePubsubRequest = (req, res) => {
+  const isSub = req.url.startsWith('/api/v0/pubsub/sub')
+  const route = isSub ? 'sub' : 'pub'
+  const stopSubscribeTimer = isSub ? metrics.pubsubSubscribeDurationSeconds.startTimer() : undefined
+  let answered = false
+  let established = false
+  let ended = false
+
+  const answer = (outcome) => {
+    if (!isSub || answered) return
+    answered = true
+    stopSubscribeTimer({outcome})
+    if (outcome === 'ok') {
+      established = true
+      metrics.pubsubSubscriptionsActive.inc()
+    }
+  }
+  const end = (reason) => {
+    if (!established || ended) return
+    ended = true
+    metrics.pubsubSubscriptionsActive.dec()
+    metrics.pubsubSubscriptionsEndedTotal.inc({reason})
+  }
+
+  res.on('close', () => {
+    // the response did not finish: the client went away before Kubo ended the stream
+    if (!res.writableFinished) {
+      answer('client_gone')
+      end('client_closed')
+    }
+  })
+
+  return {
+    onKuboRequest: (proxyReq) => {
+      metrics.kuboRequestsOpen.inc({route})
+      proxyReq.on('close', () => metrics.kuboRequestsOpen.dec({route}))
+      proxyReq.on('error', () => {
+        answer('error')
+        end('kubo_connection_lost')
+      })
+    },
+    onKuboResponse: (proxyRes) => {
+      answer(proxyRes.statusCode >= 200 && proxyRes.statusCode < 300 ? 'ok' : 'refused')
+      proxyRes.on('end', () => end(proxyRes.trailers?.['x-stream-error'] ? 'kubo_stream_error' : 'kubo_ended'))
+      proxyRes.on('close', () => {
+        if (!proxyRes.complete) end('kubo_connection_lost')
+      })
+    }
+  }
+}
+
 const proxyPubsubProvider = (req, res) => {
   debug(req.method, req.url, req.rawHeaders)
+  const observed = observePubsubRequest(req, res)
 
   const reqHeaders = {...req.headers}
 
@@ -42,21 +96,11 @@ const proxyPubsubProvider = (req, res) => {
     method: req.method,
     headers: reqHeaders
   }
-  // once headers are sent (or the client is gone) an error status can't be written anymore,
-  // reset the client stream instead so kubo.pubsub.subscribe onError is triggered
-  const sendError = (statusCode, message) => {
-    if (res.headersSent || res.destroyed) {
-      res.destroy()
-      return
-    }
-    res.writeHead(statusCode)
-    res.end(message)
-  }
-
   const proxyReq = httpRequest(requestOptions, (proxyRes) => {
+    observed.onKuboResponse(proxyRes)
     proxyRes.on('error', (e) => {
       debug('proxy res error:', e.message)
-      sendError(502, `Bad Gateway: ${e.message}`)
+      respondWithError(502, `Bad Gateway: ${e.message}`)
     })
 
     // fix error 'has been blocked by CORS policy'
@@ -67,16 +111,30 @@ const proxyPubsubProvider = (req, res) => {
     res.flushHeaders() // send http headers right away, without it kubo.pubsub.subscribe onError not triggered
     proxyRes.pipe(res)
   })
+  observed.onKuboRequest(proxyReq)
   proxyReq.on('error', (e) => {
     debug('proxy req error:', e.message)
-    sendError(500, `Internal Server Error: ${e.message}`)
+    respondWithError(500, `Internal Server Error: ${e.message}`)
   })
-  // client disconnected before the response ended, close the kubo request so the subscription doesn't leak
+
+  // the client left before the response ended: end the request to Kubo too, which ends the subscription in Kubo.
+  // Otherwise it stays open, with its connection to Kubo, until Kubo restarts
   res.on('close', () => {
     if (!res.writableFinished) {
       proxyReq.destroy()
     }
   })
+
+  // once the headers are sent, an error can only cut the response short
+  function respondWithError(statusCode, message) {
+    if (res.destroyed) return
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    res.writeHead(statusCode)
+    res.end(message)
+  }
   req.pipe(proxyReq)
 }
 
