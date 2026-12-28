@@ -17,4 +17,7 @@ fi
 "$ipfs" config --json Addresses.Swarm '["/ip4/0.0.0.0/tcp/4001"]'
 "$ipfs" config --json Pubsub.Enabled true
 
+if [ "${STRESS_TRACE_PUBLISHER:-}" = true ]; then
+  export GOLOG_LOG_LEVEL=error,pubsub=debug
+fi
 exec "$ipfs" daemon

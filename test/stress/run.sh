@@ -34,5 +34,12 @@ for scenario in $scenarios; do
     status=1
   fi
   compose logs --no-color provider > "results/${STRESS_LABEL}-${scenario}-provider.log" 2>&1 || true
+  if [ "${STRESS_TRACE_PUBLISHER:-}" = true ]; then
+    # Keep one validation line to confirm tracing worked, plus drops and stalls.
+    compose logs --no-color community 2>&1 | awk '
+      /dropping message|throttled|punted|queue full/ {print; next}
+      /validation done/ && (!seen++ || /duration=([0-9][0-9][0-9]+(\.[0-9]+)?ms|[0-9]+(\.[0-9]+)?s)( |$)/) {print}
+    ' > "results/${STRESS_LABEL}-${scenario}-community.log"
+  fi
 done
 exit "$status"
